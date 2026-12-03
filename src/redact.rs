@@ -1,0 +1,184 @@
+//! Masks secrets before anything reaches the index. The original chat files are never changed.
+use regex::Regex;
+use std::sync::LazyLock;
+
+static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+        ("age-secret-key", r"AGE-SECRET-KEY-1[0-9A-Z]{58}"),
+        ("age-plugin-identity", r"AGE-PLUGIN-[A-Z0-9][A-Z0-9-]*-1[0-9A-Z]{20,}"),
+        // OpenBao / Vault service, batch and recovery tokens (not the bare "s." form: too common in code)
+        ("openbao-token", r"\bhv[sbr]\.[0-9A-Za-z_\-]{24,}"),
+        ("tailscale-key", r"\btskey-[a-z]+-[0-9A-Za-z]{6,}-[0-9A-Za-z]{16,}"),
+        ("google-api-key", r"\bAIza[0-9A-Za-z_\-]{35}\b"),
+        ("github-token", r"\b(?:github_pat_[0-9A-Za-z_]{40,}|gh[pousr]_[0-9A-Za-z]{30,})\b"),
+        ("anthropic-key", r"\bsk-ant-[0-9A-Za-z_\-]{20,}"),
+        ("openrouter-key", r"\bsk-or-v1-[0-9a-f]{64}"),
+        ("openai-key", r"\bsk-(?:proj-|svcacct-|admin-)?[0-9A-Za-z_\-]{32,}"),
+        ("cursor-key", r"\bkey_[0-9a-f]{64}\b"),
+        ("aws-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+        ("slack-token", r"\bxox[abpors]-[0-9A-Za-z\-]{10,}"),
+        ("jwt", r"\beyJ[0-9A-Za-z_\-]{10,}\.eyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}"),
+        ("bearer", r"(?i)\b(?:authorization:\s*bearer|bearer)\s+[0-9A-Za-z_\-\.=]{20,}"),
+        ("url-password", r"\b[a-z][a-z0-9+\-.]*://[^\s:/@]+:[^\s@/]{3,}@"),
+        ("wifi-psk", r#"(?i)\b(?:psk|wpa[_-]?passphrase|wifi[_-]?pass(?:word)?|WIFI_PASSWORD)\b\s*[:=]\s*"?[^\s"]{8,}"#),
+        ("c-password", r#"const char\* *PASS\w* *= *"[^"]{6,}""#),
+        (
+            "assignment",
+            r#"(?i)\b(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)\b\s*[:=]\s*["']?[^\s"'<>]{8,}"#,
+        ),
+    ]
+    .into_iter()
+    .map(|(n, r)| (n, Regex::new(r).expect("redaction regex")))
+    .collect()
+});
+
+/// Rules whose hits are almost surely real secrets (the secret alarm watches these).
+const ALARM_RULES: &[&str] = &[
+    "private-key",
+    "age-secret-key",
+    "age-plugin-identity",
+    "openbao-token",
+    "tailscale-key",
+    "google-api-key",
+    "github-token",
+    "anthropic-key",
+    "openrouter-key",
+    "openai-key",
+    "cursor-key",
+    "aws-access-key",
+];
+
+/// A high-confidence secret found in a text: the rule, a short fingerprint (12 hex of SHA-256, to
+/// tell new from known ones), the first 4 characters and the length. Never the value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub rule: &'static str,
+    pub tag: String,
+    pub prefix: String,
+    pub len: usize,
+}
+
+pub fn alarming(text: &str) -> Vec<Hit> {
+    let mut out: Vec<Hit> = Vec::new();
+    for (name, re) in RULES.iter().filter(|(n, _)| ALARM_RULES.contains(n)) {
+        for m in re.find_iter(text) {
+            let v = m.as_str();
+            let tag = fnv(v);
+            if out.iter().any(|h| h.tag == tag) {
+                continue;
+            }
+            out.push(Hit { rule: name, tag, prefix: v.chars().take(4).collect(), len: v.chars().count() });
+        }
+    }
+    out
+}
+
+/// FNV-1a 64 twice with different seeds = 128 bits, hex; only to recognise a value seen before.
+fn fnv(s: &str) -> String {
+    let h = |seed: u64| {
+        let mut h = seed;
+        for b in s.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    };
+    format!("{:016x}{:016x}", h(0xcbf29ce484222325), h(0x84222325cbf29ce4))
+}
+
+/// Byte ranges of the high-confidence secrets (the alarm rules) in `text`, without overlaps.
+pub fn secret_spans(text: &str) -> Vec<(&'static str, std::ops::Range<usize>)> {
+    let mut out: Vec<(&'static str, std::ops::Range<usize>)> = Vec::new();
+    for (name, re) in RULES.iter().filter(|(n, _)| ALARM_RULES.contains(n)) {
+        for m in re.find_iter(text) {
+            if !out.iter().any(|(_, r)| r.start < m.end() && m.start() < r.end) {
+                out.push((name, m.range()));
+            }
+        }
+    }
+    out.sort_by_key(|(_, r)| r.start);
+    out
+}
+
+/// Returns the text with every match replaced by `[redacted:<rule>]`, and how many were masked.
+pub fn redact(text: &str) -> (String, usize) {
+    let mut out = text.to_string();
+    let mut n = 0;
+    for (name, re) in RULES.iter() {
+        if re.is_match(&out) {
+            let rep = format!("[redacted:{name}]");
+            n += re.find_iter(&out).count();
+            out = re.replace_all(&out, rep.as_str()).into_owned();
+        }
+    }
+    (out, n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alarming, redact, ALARM_RULES};
+
+    #[test]
+    fn masks_common_secrets() {
+        let gh = format!("github_pat_{}", "A1".repeat(30));
+        let (t, n) = redact(&format!("token {gh} and AKIA{} ok", "B".repeat(16)));
+        assert_eq!(n, 2, "{t}");
+        assert!(!t.contains("github_pat_A1"));
+        assert!(t.contains("[redacted:github-token]"));
+        assert!(t.contains("[redacted:aws-access-key]"));
+    }
+
+    #[test]
+    fn alarms_only_on_strong_rules() {
+        let gh = format!("ghp_{}", "Ab3".repeat(12));
+        let hits = alarming(&format!("token {gh} twice {gh}, password=hunter2hunter2"));
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!((hits[0].rule, hits[0].prefix.as_str(), hits[0].len), ("github-token", "ghp_", 40));
+        assert!(!hits[0].tag.contains("Ab3"));
+        let ck = format!("key_{}", "0a".repeat(32));
+        assert_eq!(alarming(&ck)[0].rule, "cursor-key");
+        assert!(redact(&ck).0.contains("[redacted:cursor-key]"));
+        assert!(alarming("nothing to see").is_empty());
+    }
+
+    #[test]
+    fn masks_the_other_secret_types() {
+        let cases = [
+            (format!("hvs.{}", "Ab1_".repeat(7)), "openbao-token"),
+            (format!("tskey-auth-{}-{}", "kQ3x9Z", "Rt5".repeat(8)), "tailscale-key"),
+            (format!("sk-or-v1-{}", "0f".repeat(32)), "openrouter-key"),
+            (format!("key_{}", "9c".repeat(32)), "cursor-key"),
+            (format!("AIza{}", "Sy_".repeat(11) + "Qw"), "google-api-key"),
+            (format!("gho_{}", "Z9".repeat(18)), "github-token"),
+            (format!("ghs_{}", "a1".repeat(18)), "github-token"),
+            (format!("AGE-PLUGIN-FIDO2-HMAC-1{}", "QW3".repeat(10)), "age-plugin-identity"),
+            (format!("WIFI_PASSWORD=\"{}\"", "Lk9-".repeat(3)), "wifi-psk"),
+            (format!("psk: {}", "x7Y".repeat(4)), "wifi-psk"),
+            (format!("const char* PASSWORD = \"{}\";", "Qq1!".repeat(2)), "c-password"),
+        ];
+        for (secret, rule) in cases {
+            let (t, n) = redact(&format!("value {secret} end"));
+            assert!(n >= 1 && t.contains(&format!("[redacted:{rule}]")), "{rule}: {t}");
+            assert!(!t.contains(&secret), "{rule}: {t}");
+        }
+        // not the bare s. form, nor ordinary code
+        assert_eq!(redact("let s.len = x; cfg.hvs = 1; key_name").1, 0);
+        for strong in ["openbao-token", "tailscale-key", "google-api-key", "age-plugin-identity"] {
+            assert!(ALARM_RULES.contains(&strong));
+        }
+    }
+
+    #[test]
+    fn leaves_normal_text() {
+        let (t, n) = redact("the password prompt appeared; use keyhole get NAME");
+        assert_eq!(n, 0);
+        assert_eq!(t, "the password prompt appeared; use keyhole get NAME");
+    }
+
+    #[test]
+    fn masks_assignments_and_urls() {
+        let (t, n) = redact("export API_KEY=abcd1234efgh5678 and https://user:hunter22@host/x"); // gitleaks:allow (fake test value)
+        assert_eq!(n, 2, "{t}");
+    }
+}

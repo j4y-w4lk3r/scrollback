@@ -1,0 +1,257 @@
+//! `sb scrub`: mask the secrets in one chat's own files on this machine: the original
+//! (~/.claude/projects, ~/.codex/sessions, ~/.cursor) and the synced copies under ~/chats and
+//! ~/chats-mirror (with --everywhere also on every other machine sb knows, over ssh),
+//! including the chat's folder of sub-agent and tool output. Only the high-confidence secret rules
+//! (the ones that raise alarms) are used. Each secret is overwritten in place with the same number
+//! of '*': the file keeps its size and a tool still writing to the chat is not disturbed.
+//! No copy of the old file is kept (it would keep the secret). Values are never printed.
+use crate::redact;
+use anyhow::Result;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+/// What was found (and masked) in one file: rule -> count.
+pub struct Scrubbed {
+    pub path: PathBuf,
+    pub hits: Vec<(&'static str, usize)>,
+}
+
+/// Where chat files live on this machine.
+pub fn roots() -> Vec<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    // chats-mirror: the copy of all chats that chat-sync keeps on the mirror machine (nas)
+    [".claude/projects", ".codex/sessions", ".cursor", "chats", "chats-mirror"].iter().map(|p| home.join(p)).filter(|p| p.is_dir()).collect()
+}
+
+/// Every text file of the chat `uid` under `roots`: files named after it and files inside a folder
+/// named after it.
+pub fn files_of(uid: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
+    if uid.len() < 8 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        for e in walkdir::WalkDir::new(root).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+            if !e.file_type().is_file() {
+                continue;
+            }
+            let p = e.path();
+            let named = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(uid));
+            let inside = p.ancestors().skip(1).take_while(|a| a.starts_with(root)).any(|a| a.file_name().and_then(|n| n.to_str()) == Some(uid));
+            if named || inside {
+                out.push(p.to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// What scrub found (or masked) on one machine.
+pub enum State {
+    /// files checked, files with secrets: (path, count), secrets by rule
+    Done { checked: usize, files: Vec<(String, usize)>, rules: Vec<(String, usize)> },
+    Failed(String),
+}
+
+pub struct Report {
+    pub machine: String,
+    pub state: State,
+}
+
+impl Report {
+    pub fn secrets(&self) -> usize {
+        match &self.state {
+            State::Done { rules, .. } => rules.iter().map(|(_, n)| n).sum(),
+            State::Failed(_) => 0,
+        }
+    }
+}
+
+/// Scrub (or count, with `dry`) this machine's files of the chat.
+pub fn local(uid: &str, dry: bool) -> Result<State> {
+    let files = files_of(uid, &roots());
+    let mut found = Vec::new();
+    let mut rules: Vec<(String, usize)> = Vec::new();
+    for f in &files {
+        let s = scrub_file(f, dry)?;
+        if s.hits.is_empty() {
+            continue;
+        }
+        found.push((s.path.display().to_string(), s.hits.iter().map(|(_, n)| n).sum()));
+        for (r, n) in s.hits {
+            match rules.iter_mut().find(|(x, _)| x == r) {
+                Some((_, m)) => *m += n,
+                None => rules.push((r.to_string(), n)),
+            }
+        }
+    }
+    Ok(State::Done { checked: files.len(), files: found, rules })
+}
+
+/// The machine-readable form another machine's sb prints for `--porcelain`.
+pub fn porcelain(st: &State) -> String {
+    match st {
+        State::Done { checked, files, rules } => {
+            let mut out = format!("checked\t{checked}\n");
+            for (r, n) in rules {
+                out.push_str(&format!("rule\t{r}\t{n}\n"));
+            }
+            for (p, n) in files {
+                out.push_str(&format!("file\t{n}\t{p}\n"));
+            }
+            out
+        }
+        State::Failed(e) => format!("failed\t{e}\n"),
+    }
+}
+
+fn parse_porcelain(text: &str) -> Option<State> {
+    let (mut checked, mut files, mut rules) = (None, Vec::new(), Vec::new());
+    for l in text.lines() {
+        let f: Vec<&str> = l.splitn(3, '\t').collect();
+        match f.as_slice() {
+            ["checked", n] => checked = n.parse().ok(),
+            ["rule", r, n] => rules.push((r.to_string(), n.parse().ok()?)),
+            ["file", n, p] => files.push((p.to_string(), n.parse().ok()?)),
+            ["failed", e] => return Some(State::Failed(e.to_string())),
+            _ => {}
+        }
+    }
+    Some(State::Done { checked: checked?, files, rules })
+}
+
+/// Here, then (with `everywhere`) every other machine sb knows, by running sb there.
+pub fn collect(c: &rusqlite::Connection, uid: &str, dry: bool, everywhere: bool) -> Result<Vec<Report>> {
+    let here = crate::resume::this_machine();
+    let mut out = vec![Report { machine: here.clone(), state: local(uid, dry).unwrap_or_else(|e| State::Failed(format!("{e:#}"))) }];
+    if !everywhere {
+        return Ok(out);
+    }
+    let flag = if dry { " --dry-run" } else { "" };
+    let cmd = format!("\"$HOME/.local/bin/scrollback\" scrub {} --porcelain{flag}", crate::resume::sq(uid));
+    for m in crate::machines::names(c)?.into_iter().filter(|m| *m != here) {
+        let state = match crate::carry::sh_on(&m, &cmd, Vec::new(), std::time::Duration::from_secs(900)) {
+            Ok(o) if o.code == 0 => parse_porcelain(&o.text()).unwrap_or_else(|| State::Failed("no answer from sb there".into())),
+            Ok(o) if o.stderr.contains("unexpected argument") || o.stderr.contains("unrecognized subcommand") => {
+                State::Failed("sb there is too old: run sb update".into())
+            }
+            Ok(o) => State::Failed(o.stderr.trim().lines().last().unwrap_or("failed").to_string()),
+            Err(e) => State::Failed(format!("not reached ({e:#})")),
+        };
+        out.push(Report { machine: m, state });
+    }
+    Ok(out)
+}
+
+use crate::out::{dim, paint};
+
+/// The table: one line per machine, then the total. `files`: also the file paths.
+pub fn print_table(reports: &[Report], dry: bool, files: bool) {
+    use crossterm::style::Color;
+    let total: usize = reports.iter().map(Report::secrets).sum();
+    let mw = reports.iter().map(|r| r.machine.len()).max().unwrap_or(7).max(7);
+    println!("   {}", dim(&format!("{:<mw$}  {:>7}  {}", "machine", "secrets", if dry { "found" } else { "masked" })));
+    for r in reports {
+        let line = match &r.state {
+            State::Done { checked: 0, .. } => format!("{:<mw$}  {:>7}  {}", r.machine, "–", dim("no copy of this chat")),
+            State::Done { rules, .. } if rules.is_empty() => {
+                format!("{:<mw$}  {:>7}  {}", r.machine, "0", paint("clean", Color::Green, false))
+            }
+            State::Done { rules, .. } => {
+                let what: Vec<String> = rules.iter().map(|(r, n)| if *n == 1 { r.clone() } else { format!("{r} ×{n}") }).collect();
+                let n = format!("{:>7}", r.secrets());
+                let mark = if dry { paint(&n, Color::Yellow, true) } else { paint(&n, Color::Green, true) };
+                format!("{:<mw$}  {mark}  {}{}", r.machine, if dry { "" } else { "✓ " }, what.join(", "))
+            }
+            State::Failed(e) => format!("{:<mw$}  {:>7}  {}", r.machine, "?", paint(&format!("✗ {e}"), Color::Red, false)),
+        };
+        println!("   {line}");
+        if files {
+            if let State::Done { files: fs, .. } = &r.state {
+                for (p, n) in fs {
+                    println!("   {:mw$}  {:>7}  {}", "", "", dim(&format!("{n} in {p}")));
+                }
+            }
+        }
+    }
+    println!("   {}", dim(&"─".repeat(mw + 30)));
+    println!("   {:<mw$}  {}", "total", paint(&format!("{total:>7}"), crossterm::style::Color::Reset, true));
+}
+
+/// Did every machine answer?
+pub fn all_ok(reports: &[Report]) -> bool {
+    reports.iter().all(|r| matches!(r.state, State::Done { .. }))
+}
+
+/// Mask the secrets in one file (or only count them with `dry`).
+pub fn scrub_file(path: &Path, dry: bool) -> Result<Scrubbed> {
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    // only when the text maps 1:1 to the bytes (valid UTF-8), so the offsets are right
+    if text.len() != bytes.len() {
+        return Ok(Scrubbed { path: path.into(), hits: Vec::new() });
+    }
+    let spans = redact::secret_spans(&text);
+    let mut hits: Vec<(&'static str, usize)> = Vec::new();
+    for (rule, _) in &spans {
+        match hits.iter_mut().find(|(r, _)| r == rule) {
+            Some((_, n)) => *n += 1,
+            None => hits.push((rule, 1)),
+        }
+    }
+    if !dry && !spans.is_empty() {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        for (_, r) in &spans {
+            f.seek(SeekFrom::Start(r.start as u64))?;
+            f.write_all(&vec![b'*'; r.end - r.start])?;
+        }
+        f.sync_all()?;
+    }
+    Ok(Scrubbed { path: path.into(), hits })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn porcelain_round_trip() {
+        let st = State::Done { checked: 3, files: vec![("/a b/c.jsonl".into(), 2)], rules: vec![("tailscale-key".into(), 2)] };
+        match parse_porcelain(&porcelain(&st)).unwrap() {
+            State::Done { checked, files, rules } => {
+                assert_eq!((checked, files.len(), rules[0].1), (3, 1, 2));
+                assert_eq!(files[0].0, "/a b/c.jsonl");
+            }
+            State::Failed(_) => panic!(),
+        }
+        assert!(parse_porcelain("garbage").is_none());
+    }
+
+    #[test]
+    fn masks_in_place_same_size_and_finds_folder_files() {
+        let dir = std::env::temp_dir().join(format!("sb-scrub-{}", std::process::id()));
+        let uid = "abcd1234-0000-1111-2222-333344445555";
+        let sub = dir.join("proj").join(uid);
+        std::fs::create_dir_all(&sub).unwrap();
+        let key = format!("tskey-auth-{}-{}", "kQ3x9Z", "Rt5".repeat(8));
+        let line = format!("{{\"text\":\"use {key} here\"}}\n");
+        let f = dir.join("proj").join(format!("{uid}.jsonl"));
+        std::fs::write(&f, &line).unwrap();
+        std::fs::write(sub.join("tool.txt"), "nothing secret").unwrap();
+        std::fs::write(dir.join("proj").join("other.jsonl"), &line).unwrap();
+        let files = files_of(uid, std::slice::from_ref(&dir));
+        assert_eq!(files.len(), 2);
+        let dry = scrub_file(&f, true).unwrap();
+        assert_eq!(dry.hits, vec![("tailscale-key", 1)]);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), line);
+        scrub_file(&f, false).unwrap();
+        let after = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(after.len(), line.len());
+        assert!(!after.contains(&key) && after.contains(&"*".repeat(key.len())));
+        assert!(serde_json::from_str::<serde_json::Value>(after.trim()).is_ok());
+        // the other chat is untouched
+        assert_eq!(std::fs::read_to_string(dir.join("proj").join("other.jsonl")).unwrap(), line);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
