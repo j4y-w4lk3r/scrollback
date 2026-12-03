@@ -37,8 +37,9 @@ const fn sec(title: &'static str) -> Row {
 const ROWS: &[Row] = &[
     sec("Global"),
     k("?", "toggle this help menu"),
-    k("q / Esc", "back · quit from the chat list"),
-    k("Ctrl+C", "quit"),
+    k("q", "quit sb, from any screen (Ctrl+Q also while typing)"),
+    k("Esc", "back one step · quit from the chat list"),
+    k("Ctrl+C / Ctrl+Q", "quit, even while typing"),
     k(".", "show / hide the key hints in the bottom bar (remembered)"),
     sec("Tabs"),
     k("Tab / Shift+Tab", "next / previous tab"),
@@ -86,7 +87,8 @@ const ROWS: &[Row] = &[
     k("", "titles: yours (bold) > Claude's (sb titles) > first line you typed"),
     k("", "red ✗ = the chat's folder is gone; press m to continue it in another folder"),
     k("", "red ! = a secret was seen in the chat (see Inbox); X masks it on every machine"),
-    k("", "synced N min ago (top) = when the primary last collected the chats"),
+    k("", "synced N min ago (top) = when the primary last collected the chats; the list reloads by itself (keeping your place) when new chats arrive"),
+    k("", "⚠ … (top, yellow) = what sb doctor would warn about: chat-sync failed, no sync for hours, a machine with another sb version"),
     k("", "→ machine:folder = where you last continued the chat (m / sb move)"),
     k("", "moved A → B = the same chat was synced from two machines; the newest copy is shown"),
     k("", "on a copy (replica) of the index: rename and hide are sent to the primary"),
@@ -119,12 +121,12 @@ const ROWS: &[Row] = &[
     k("r", "resume this chat"),
     k("m", "continue on another machine or folder"),
     k("e", "export as Markdown"),
-    k("q / Esc", "back to the list"),
+    k("Esc", "back to the list"),
     sec("Ask"),
     k("type", "your question, Enter · Claude (sonnet) answers from the best matching masked messages"),
     k("j / k", "scroll the answer"),
     k("a", "ask another one"),
-    k("q / Esc", "back"),
+    k("Esc", "back"),
     sec("Continue on…"),
     k("type", "machine name, Enter · then the folder, Enter"),
     k("", "Claude: the chat is copied into that machine's ~/.claude/projects (never overwrites)"),
@@ -137,7 +139,7 @@ const ROWS: &[Row] = &[
     k("", "Claude: current 5-hour block; % of limit not in the chat files"),
     k("", "Codex: its own limit readings (% used, reset time)"),
     k("", "Cursor: no token data in its chat files (n/a)"),
-    k("q / Esc", "back to the chats"),
+    k("Esc", "back to the chats"),
     sec("Stats › Timeline"),
     k("j / k", "move between days (newest first)"),
     k("Enter", "the chats of that day (search day:dd/mm/yyyy)"),
@@ -161,7 +163,7 @@ const ROWS: &[Row] = &[
     k("R", "check every machine again (runs in the background)"),
     k("j / k", "scroll"),
     k("", "per machine: tailnet online, and claude / codex / cursor-agent installed and logged in"),
-    k("q / Esc", "back to the chats"),
+    k("Esc", "back to the chats"),
 ];
 
 #[derive(Default)]
@@ -240,6 +242,11 @@ impl Help {
             _ => {}
         }
         true
+    }
+
+    /// True while letters go into the help search (q is a letter then, not "quit").
+    pub fn typing(&self) -> bool {
+        self.typing
     }
 
     fn down(&mut self) {

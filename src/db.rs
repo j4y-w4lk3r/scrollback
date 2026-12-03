@@ -755,6 +755,15 @@ pub fn alarm_uids(c: &Connection) -> std::collections::HashSet<String> {
     st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
 }
 
+/// Chats with a secret alarm that are not marked scrubbed yet (the red ! in the list).
+pub fn unscrubbed_alarm_uids(c: &Connection) -> Vec<String> {
+    let sql = "SELECT DISTINCT a.uid FROM alarms a WHERE a.uid<>'' AND NOT EXISTS
+                 (SELECT 1 FROM sessions s WHERE s.uid=a.uid AND (' ' || coalesce(s.tags,'') || ' ') LIKE '% scrubbed %')
+               ORDER BY a.uid";
+    let Ok(mut st) = c.prepare(sql) else { return Vec::new() };
+    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+}
+
 /// For the preview pane: the first `first` and the last `last` text messages of a chat
 /// (no tool calls, results or thinking), in order, and how many text messages it has.
 pub fn preview_messages(c: &Connection, session: i64, first: usize, last: usize) -> Result<(Vec<MsgRow>, usize)> {

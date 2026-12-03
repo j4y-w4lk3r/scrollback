@@ -32,6 +32,53 @@ fn ago(rfc: &str) -> Option<(i64, String)> {
     Some((mins, t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string()))
 }
 
+/// The short version for the list's title bar: only what needs you, in a few words each
+/// ("chat-sync failed", "mb1 has sb 0.6.6"). A machine that is just offline is not a problem here.
+pub fn quick_problems(c: &Connection) -> Vec<String> {
+    let here = resume::this_machine();
+    let primary = db::meta(c, "primary").filter(|_| db::is_replica(c)).unwrap_or_else(|| here.clone());
+    let mine = env!("CARGO_PKG_VERSION");
+    let names = machines::names(c).unwrap_or_default();
+    let probes: Vec<_> = names
+        .into_iter()
+        .map(|m| {
+            std::thread::spawn(move || {
+                let r = carry::sh_on(&m, r#""$HOME/.local/bin/scrollback" --version 2>/dev/null || echo none"#, Vec::new(), Duration::from_secs(20));
+                (m, r)
+            })
+        })
+        .collect();
+    let mut out = Vec::new();
+    match carry::sh_on(&primary, SYNC_SH, Vec::new(), Duration::from_secs(20)) {
+        Ok(o) if o.code == 0 => {
+            let t = o.text();
+            let result = kv(&t, "result").unwrap_or("success");
+            if kv(&t, "unit") != Some("none") && kv(&t, "state") != Some("activating") && result != "success" {
+                out.push("chat-sync failed".to_string());
+            }
+        }
+        _ => {}
+    }
+    if let Some((mins, _)) = db::meta(c, "synced_at").as_deref().and_then(ago)
+        && mins > 90
+    {
+        out.push(format!("no sync for {} h", mins / 60));
+    }
+    for p in probes {
+        if let Ok((m, Ok(o))) = p.join()
+            && o.code == 0
+        {
+            let v = o.text().trim().rsplit(' ').next().unwrap_or("").to_string();
+            if v == "none" {
+                out.push(format!("{m} has no sb"));
+            } else if !v.is_empty() && v != mine {
+                out.push(format!("{m} has sb {v}"));
+            }
+        }
+    }
+    out
+}
+
 pub fn run(c: &Connection) -> Result<()> {
     let here = resume::this_machine();
     let primary = db::meta(c, "primary").filter(|_| db::is_replica(c)).unwrap_or_else(|| here.clone());
@@ -137,14 +184,7 @@ pub fn run(c: &Connection) -> Result<()> {
     // secrets
     println!("\n {}", dim("secrets"));
     let open: i64 = c.query_row("SELECT count(*) FROM alarms WHERE ack=0", [], |r| r.get(0)).unwrap_or(0);
-    let not_scrubbed: i64 = c
-        .query_row(
-            "SELECT count(DISTINCT a.uid) FROM alarms a WHERE a.uid<>'' AND NOT EXISTS
-               (SELECT 1 FROM sessions s WHERE s.uid=a.uid AND (' ' || coalesce(s.tags,'') || ' ') LIKE '% scrubbed %')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let not_scrubbed = db::unscrubbed_alarm_uids(c).len();
     if open > 0 {
         problems += 1;
         println!("   {}", bad(&format!("✗ {open} open secret alarm(s): Inbox (2) in sb, or sb alarms")));
@@ -152,7 +192,7 @@ pub fn run(c: &Connection) -> Result<()> {
         println!("   {}", ok("✓ no open secret alarms"));
     }
     if not_scrubbed > 0 {
-        println!("   {}", warn(&format!("{not_scrubbed} chat(s) still hold a secret (red ! in the list): X there masks it")));
+        println!("   {}", warn(&format!("{not_scrubbed} chat(s) still hold a secret (red ! in the list): X there, or sb scrub --all")));
     } else {
         println!("   {}", ok("✓ every chat with a secret is scrubbed"));
     }

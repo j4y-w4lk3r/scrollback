@@ -5,13 +5,14 @@ machines, in one terminal UI. Everything lives in one SQLite file with full-text
 are masked before anything reaches the index, and the original chat files are never changed.
 
 ```
-sb                      # the TUI (keys: ? in the TUI)
+sb                      # the TUI (keys: ? in the TUI; q quits from any screen, Esc goes back)
 sb search t:backup m:desk
 sb resume               # newest chat, in its tool, on the machine it came from
 sb ask "how did we fix the network card?"
 sb cmd rsync            # commands agents ran, ok/failed
 sb label 3 homelab      # your own labels (l / L in the TUI, label:homelab in a search)
 sb scrub 3 --everywhere # mask the secrets in chat 3's files on every machine
+sb scrub --all          # every chat that still holds a secret: one table, one y / n
 sb doctor               # machines, versions, last sync, secrets: one screen
 sb update               # build sb here and install it on every machine
 ```
@@ -96,6 +97,7 @@ each secret in chat N's files with `*` of the same length (the file keeps its si
 writing to the chat is not disturbed; no backup is kept, since it would keep the secret).
 `--everywhere` does it on every machine, `--dry-run` only counts, `--files` lists the files. In the
 TUI a red `!` marks chats with a secret, and `X` counts, asks, and masks them everywhere.
+`sb scrub --all` does that for every chat that still has a red `!`, with one table and one y / n.
 
 ## Copies and failover
 
@@ -119,6 +121,9 @@ primary's archive.
 `sb doctor` checks everything on one screen: each machine (reachable, sb version), when the chats
 were last collected and how the sync job's runs went (systemd's `chat-sync` user service on the
 primary), open secret alarms, chats still holding a secret, and the index.
+The list shows the short version in its title bar (yellow `⚠ chat-sync failed`, `⚠ laptop has
+sb 0.6.6`, …), checked in the background whenever the list opens. The list also reloads by itself,
+keeping the search, order and selected chat, when a new copy of the index arrives.
 
 `sb update` (where the source is) builds sb, then installs it on every machine: a copy of the binary
 where the system matches (`uname -sm`), a build from a git bundle elsewhere (e.g. a Mac). Each

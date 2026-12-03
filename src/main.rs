@@ -266,7 +266,11 @@ enum Cmd {
     /// Mask the secrets in chat N's own files on this machine (in place, same size, no backup kept)
     Scrub {
         /// The chat number from the list, or its id
-        chat: String,
+        #[arg(required_unless_present = "all")]
+        chat: Option<String>,
+        /// Every chat that still holds a secret (the red ! in the list): count all, ask once
+        #[arg(long, conflicts_with_all = ["chat", "porcelain"])]
+        all: bool,
         /// Only count what would be masked
         #[arg(long)]
         dry_run: bool,
@@ -465,6 +469,101 @@ fn mark_scrubbed(c: &rusqlite::Connection, uid: &str) {
     }
 }
 
+/// `sb scrub --all`: every chat that still holds a secret, counted on every machine, one table,
+/// one y / n, then masked chat by chat. Chats where nothing is left are marked scrubbed right away.
+fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
+    use crate::out::{bad, dim, ok, paint, warn};
+    use std::io::Write;
+    let uids = db::unscrubbed_alarm_uids(c);
+    if uids.is_empty() {
+        println!("\n {}\n", ok("✓ every chat with a secret is scrubbed: nothing to do"));
+        return Ok(());
+    }
+    let list = listed(c, None).unwrap_or_default();
+    let name = |uid: &str| -> (String, String) {
+        match list.iter().position(|r| r.uid == uid) {
+            Some(i) => (format!("{}", i + 1), list[i].display_title().chars().take(40).collect()),
+            None => ("–".into(), uid.get(..8).unwrap_or(uid).to_string()),
+        }
+    };
+    println!("\n Scrub all · {} chat{} still hold a secret", uids.len(), if uids.len() == 1 { "" } else { "s" });
+    println!(" counting on every machine…\n");
+    let mut found = Vec::new();
+    for uid in &uids {
+        found.push((uid.clone(), scrub::collect(c, uid, true, true)?));
+    }
+    let row = |n: &str, t: &str, k: &str, rest: &str| println!("   {n:>4}  {t:<40}  {k:>7}  {rest}");
+    println!("   {}", dim(&format!("{:>4}  {:<40}  {:>7}  {}", "#", "chat", "secrets", "on")));
+    let (mut total, mut to_mask, mut marked) = (0usize, Vec::new(), 0usize);
+    for (uid, reps) in &found {
+        let (n, t) = name(uid);
+        let k: usize = reps.iter().map(scrub::Report::secrets).sum();
+        let mut on: Vec<String> = reps.iter().filter(|r| r.secrets() > 0).map(|r| r.machine.clone()).collect();
+        let failed: Vec<&str> = reps.iter().filter(|r| matches!(r.state, scrub::State::Failed(_))).map(|r| r.machine.as_str()).collect();
+        if !failed.is_empty() {
+            on.push(bad(&format!("✗ not asked: {}", failed.join(" "))));
+        }
+        if k == 0 && failed.is_empty() {
+            // nothing left in any file (the secret only lives in old index text): done
+            if !dry {
+                mark_scrubbed(c, uid);
+                marked += 1;
+            }
+            row(&n, &t, "0", &paint(if dry { "clean everywhere: would be marked scrubbed" } else { "clean everywhere: marked scrubbed" }, crossterm::style::Color::Green, false));
+            continue;
+        }
+        total += k;
+        row(&n, &t, &paint(&format!("{k:>7}"), crossterm::style::Color::Yellow, true), &on.join(" "));
+        if files {
+            for r in reps {
+                if let scrub::State::Done { files: fs, .. } = &r.state {
+                    for (p, x) in fs {
+                        println!("   {:>4}  {}", "", dim(&format!("{x} in {}:{p}", r.machine)));
+                    }
+                }
+            }
+        }
+        if k > 0 {
+            to_mask.push((uid.clone(), n, t));
+        }
+    }
+    println!("   {}", dim(&"─".repeat(64)));
+    println!("   {:>4}  {:<40}  {}", "", "total", paint(&format!("{total:>7}"), crossterm::style::Color::Reset, true));
+    if dry {
+        println!("\n(dry run: nothing changed)");
+        return Ok(());
+    }
+    if to_mask.is_empty() {
+        println!("\n {}", ok(&format!("nothing to mask; {marked} chat(s) marked scrubbed")));
+        return Ok(());
+    }
+    print!("\n mask these {total} secrets in {} chat{}? no backup is kept · y / n: ", to_mask.len(), if to_mask.len() == 1 { "" } else { "s" });
+    std::io::stdout().flush()?;
+    let mut a = String::new();
+    std::io::stdin().read_line(&mut a)?;
+    if !a.trim().eq_ignore_ascii_case("y") {
+        println!(" nothing masked");
+        return Ok(());
+    }
+    println!();
+    let (mut good, mut masked) = (0, 0usize);
+    for (uid, n, t) in &to_mask {
+        let done = scrub::collect(c, uid, false, true)?;
+        let k: usize = done.iter().map(scrub::Report::secrets).sum();
+        masked += k;
+        if scrub::all_ok(&done) {
+            mark_scrubbed(c, uid);
+            good += 1;
+            row(n, t, &format!("{k:>7}"), &ok("✓ masked everywhere"));
+        } else {
+            let failed: Vec<&str> = done.iter().filter(|r| matches!(r.state, scrub::State::Failed(_))).map(|r| r.machine.as_str()).collect();
+            row(n, t, &format!("{k:>7}"), &warn(&format!("masked, but not on {} (sb scrub --all again later)", failed.join(" "))));
+        }
+    }
+    println!("\n {}", if good == to_mask.len() { ok(&format!("✓ {masked} secrets masked in {good} chats")) } else { warn(&format!("{masked} secrets masked; {} chat(s) not finished", to_mask.len() - good)) });
+    Ok(())
+}
+
 /// The list's X key: count on every machine, ask, then mask. Runs outside the list (plain terminal).
 fn scrub_from_list(c: &rusqlite::Connection, r: &db::SessionRow) -> Result<String> {
     use std::io::Write;
@@ -653,7 +752,9 @@ fn main() -> Result<()> {
         }
         Cmd::Doctor => doctor::run(&c)?,
         Cmd::Update { machines, dry_run } => update::run(&c, dry_run, &machines)?,
-        Cmd::Scrub { chat, dry_run, everywhere, files, porcelain } => {
+        Cmd::Scrub { all: true, dry_run, files, .. } => scrub_all(&c, dry_run, files)?,
+        Cmd::Scrub { chat, dry_run, everywhere, files, porcelain, .. } => {
+            let chat = chat.unwrap_or_default();
             let uid = match chat.parse::<usize>() {
                 Ok(n) => pick(listed(&c, None)?, n)?.uid,
                 // a chat id looks like 306d6c8d-e7b7-…: anything else is a typo (or "help")
@@ -776,21 +877,25 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Tui => {
-            // X (scrub) and R (sync) leave the list for a moment and come back to it
+            // X (scrub), R (sync) and a new index from chat-sync leave the list for a moment and
+            // come back to it where it was
             let mut status = String::new();
+            let mut place = None;
             let mut c = c;
             loop {
-                match tui::run(&c, &dbp, std::mem::take(&mut status))? {
+                match tui::run(&c, &dbp, std::mem::take(&mut status), place.take())? {
                     tui::Outcome::Resume(r) => resume(&r, false, None)?,
                     tui::Outcome::Move(r, to, dir) => continue_on(&c, &r, &to, dir.as_deref(), false, true)?,
                     tui::Outcome::AutoContinue(r, why) => auto_continue(&c, &r, &why, true, false)?,
-                    tui::Outcome::Scrub(r) => {
+                    tui::Outcome::Scrub(r, p) => {
                         status = scrub_from_list(&c, &r).unwrap_or_else(|e| format!("scrub stopped: {e:#}"));
+                        place = Some(p);
                         continue;
                     }
-                    // a sync replaced the index file: open it again
-                    tui::Outcome::Reopen(s) => {
+                    // the index file may have been replaced: open it again
+                    tui::Outcome::Reopen(s, p) => {
                         status = s;
+                        place = Some(p);
                         c = db::open(&dbp)?;
                         continue;
                     }

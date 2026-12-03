@@ -33,11 +33,44 @@ pub enum Outcome {
     Move(Box<SessionRow>, String, Option<String>),
     /// its folder is gone / machine offline: copy it here under ~/sb-resumed and resume (the reason)
     AutoContinue(Box<SessionRow>, String),
-    /// X: scrub this chat's secrets (asks in the plain terminal, then the list comes back)
-    Scrub(Box<SessionRow>),
-    /// R finished: the index file may have been replaced, open it again (with this message)
-    Reopen(String),
+    /// X: scrub this chat's secrets (asks in the plain terminal, then the list comes back where it was)
+    Scrub(Box<SessionRow>, Place),
+    /// the index changed (R, or chat-sync brought a new copy): open it again where it was (with this message)
+    Reopen(String, Place),
 }
+
+/// Where the list was: search, order, filters and the selected chat, so a reload keeps it.
+#[derive(Clone, Default)]
+pub struct Place {
+    query: String,
+    scope: Scope,
+    sort: Sort,
+    label_filter: Option<String>,
+    show_hidden: bool,
+    show_helpers: bool,
+    show_tokens: bool,
+    /// the selected chat (tool, uid) and how far down the screen it was
+    sel: Option<(String, String)>,
+    sel_line: usize,
+}
+
+/// Identifies the index file and its last change: a new copy (new inode) or new chats (synced_at).
+#[derive(PartialEq, Clone, Default)]
+struct IndexStamp {
+    ino: u64,
+    synced_at: Option<String>,
+}
+
+fn index_stamp(c: &Connection, db_path: &Path) -> IndexStamp {
+    use std::os::unix::fs::MetadataExt;
+    IndexStamp {
+        ino: std::fs::metadata(db_path).map(|m| m.ino()).unwrap_or(0),
+        synced_at: db::meta(c, "synced_at"),
+    }
+}
+
+/// How often the index file is looked at for a new copy.
+const INDEX_CHECK: Duration = Duration::from_secs(3);
 
 /// The order of the chat list (o cycles through them).
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -311,6 +344,14 @@ struct App {
     sync_busy: Option<mpsc::Receiver<Result<(), String>>>,
     /// leave the list and open the index again (after a sync), with this message
     reopen: Option<String>,
+    /// the index as it was when the list was loaded, and when it was last looked at
+    stamp: IndexStamp,
+    stamp_checked: Instant,
+    /// the short sb doctor (title bar), found in the background when the list opens
+    health: Vec<String>,
+    health_busy: Option<mpsc::Receiver<Vec<String>>>,
+    /// a new index arrived while you were busy (reading, typing): reload once back in the list
+    index_changed: bool,
 }
 
 const HL: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
@@ -389,12 +430,61 @@ impl App {
             synced_at: db::meta(c, "synced_at"),
             sync_busy: None,
             reopen: None,
+            stamp: index_stamp(c, db_path),
+            stamp_checked: Instant::now(),
+            index_changed: false,
+            health: Vec::new(),
+            health_busy: Some(start_health(db_path)),
         };
         app.rows = db::sessions(c, None, app.filter())?;
         app.dirs = known_dirs(app.rows.iter().map(|r| r.project.as_str()));
         app.rebuild_items();
         app.sel = (!app.rows.is_empty()).then_some(0);
         Ok(app)
+    }
+
+    fn place(&self) -> Place {
+        let r = self.sel.and_then(|i| self.rows.get(i));
+        Place {
+            query: self.query.clone(),
+            scope: self.scope,
+            sort: self.sort,
+            label_filter: self.label_filter.clone(),
+            show_hidden: self.show_hidden,
+            show_helpers: self.show_helpers,
+            show_tokens: self.show_tokens,
+            sel: r.map(|r| (r.tool.clone(), r.uid.clone())),
+            sel_line: self.sel.unwrap_or(0).saturating_sub(self.offset),
+        }
+    }
+
+    /// Back where the list was before a reload; a chat that is gone leaves the selection at the top.
+    fn restore(&mut self, c: &Connection, p: Place) {
+        self.query = p.query;
+        self.scope = p.scope;
+        self.sort = p.sort;
+        self.label_filter = p.label_filter;
+        self.show_hidden = p.show_hidden;
+        self.show_helpers = p.show_helpers;
+        self.show_tokens = p.show_tokens;
+        refresh(c, self, false);
+        if let Some((tool, uid)) = p.sel
+            && let Some(i) = self.rows.iter().position(|r| r.tool == tool && r.uid == uid)
+        {
+            self.sel = Some(i);
+            self.offset = i.saturating_sub(p.sel_line);
+        }
+    }
+
+    /// In the plain chat list with nothing open or typed: a reload won't take anything away.
+    fn at_rest(&self) -> bool {
+        self.tab == Tab::Chats
+            && matches!(self.mode, Mode::List)
+            && self.help.is_none()
+            && self.info.is_none()
+            && self.searcher.changed.is_none()
+            && !self.searcher.busy
+            && self.sync_busy.is_none()
     }
 
     fn filter(&self) -> Filter {
@@ -482,8 +572,11 @@ impl App {
     }
 }
 
-pub fn run(c: &Connection, db_path: &Path, status: String) -> Result<Outcome> {
+pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>) -> Result<Outcome> {
     let mut app = App::new(c, db_path)?;
+    if let Some(p) = place {
+        app.restore(c, p);
+    }
     app.status = status;
     let folders_done = check_folders(db_path);
     let mut term = ratatui::init();
@@ -549,7 +642,19 @@ pub fn run(c: &Connection, db_path: &Path, status: String) -> Result<Outcome> {
                     dirty = true;
                 }
                 if let Some(s) = app.reopen.take() {
-                    return Ok(Outcome::Reopen(s));
+                    return Ok(Outcome::Reopen(s, app.place()));
+                }
+                // chat-sync brought a new copy of the index, or new chats on the primary: reload,
+                // but only once you are back in the plain list (never while reading or typing)
+                if app.stamp_checked.elapsed() >= INDEX_CHECK {
+                    app.stamp_checked = Instant::now();
+                    if index_stamp(c, db_path) != app.stamp {
+                        app.index_changed = true;
+                    }
+                }
+                if app.index_changed && app.at_rest() {
+                    let at = chrono::Local::now().format("%H:%M");
+                    return Ok(Outcome::Reopen(format!("new chats synced at {at}: the list is fresh"), app.place()));
                 }
                 continue;
             }
@@ -593,9 +698,32 @@ fn try_resume(app: &mut App, r: SessionRow) -> Option<Outcome> {
     Some(Outcome::Resume(Box::new(r)))
 }
 
+/// sb doctor's short check in the background (it asks the machines, which takes a few seconds).
+fn start_health(db_path: &Path) -> mpsc::Receiver<Vec<String>> {
+    let (tx, rx) = mpsc::channel();
+    let p = db_path.to_path_buf();
+    std::thread::spawn(move || {
+        if let Ok(c) = db::open(&p) {
+            let _ = tx.send(crate::doctor::quick_problems(&c));
+        }
+    });
+    rx
+}
+
 /// Finished background work (todo refresh, a question): show it. True when something changed.
 fn poll_background(c: &Connection, app: &mut App) -> bool {
     let mut changed = false;
+    if let Some(rx) = &app.health_busy {
+        match rx.try_recv() {
+            Ok(h) => {
+                app.health_busy = None;
+                changed = app.health != h;
+                app.health = h;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => app.health_busy = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
     if let Some(rx) = &app.sync_busy {
         match rx.try_recv() {
             Ok(r) => {
@@ -887,9 +1015,23 @@ fn page_key(p: &mut Page, k: KeyEvent, view_h: usize) {
     p.scroll = (p.scroll.min(max) as i64 + d).clamp(0, max as i64) as usize;
 }
 
+/// A text field has the keys: search, rename, labels, a date, a question, a move, the help search.
+fn types_text(app: &App) -> bool {
+    if let Some(h) = &app.help {
+        return h.typing();
+    }
+    app.info.is_none()
+        && app.tab == Tab::Chats
+        && matches!(app.mode, Mode::Search | Mode::Rename { .. } | Mode::Move { .. } | Mode::Ask { .. } | Mode::Jump { .. } | Mode::Label { .. })
+}
+
 fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl && k.code == KeyCode::Char('c') {
+    if ctrl && matches!(k.code, KeyCode::Char('c') | KeyCode::Char('q')) {
+        return Ok(Some(Outcome::Quit));
+    }
+    // q quits from every screen; only where you type text is it a letter (Esc first, then q)
+    if k.code == KeyCode::Char('q') && !ctrl && !types_text(app) {
         return Ok(Some(Outcome::Quit));
     }
     if let Some(h) = &mut app.help {
@@ -1330,7 +1472,7 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 KeyCode::Char('i') => app.info = selected(app),
                 KeyCode::Char('X') => {
                     if let Some(r) = selected(app) {
-                        return Ok(Some(Outcome::Scrub(Box::new(r))));
+                        return Ok(Some(Outcome::Scrub(Box::new(r), app.place())));
                     }
                 }
                 KeyCode::Char('R') => start_sync(app),
@@ -1683,22 +1825,22 @@ fn draw(f: &mut Frame, app: &mut App) {
     match app.tab {
         Tab::Stats => {
             draw_page(f, main, &mut app.stats, views_title(Tab::Stats, "tokens from the chat files"));
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k scroll · R re-read · Tab/1-3 tabs · q back to chats", hints);
+            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k scroll · R re-read · Tab/1-3 tabs · Esc back · q quit", hints);
         }
         Tab::Machines => {
             draw_page(f, main, &mut app.machines, views_title(Tab::Machines, "agent CLIs on each machine"));
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · R check again · j/k scroll · Tab/1-3 tabs · q back to chats", hints);
+            bar_text(f, bar, &app.status, " ? help · ←/→ views · R check again · j/k scroll · Tab/1-3 tabs · Esc back · q quit", hints);
         }
         Tab::Timeline => {
             let title = views_title(Tab::Timeline, &format!("{} days · Enter: that day's chats", app.days.len()));
             draw_pick(f, main, &mut app.timeline, title, "no days yet");
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k day · Enter that day's chats · R re-read · q back", hints);
+            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k day · Enter that day's chats · R re-read · Esc back · q quit", hints);
         }
         Tab::Inbox => {
             let n_alarm = app.inbox_items.iter().filter(|i| matches!(i, InboxItem::Alarm(_))).count();
             let title = format!(" Inbox · {} secret alarms · {} ideas ", n_alarm, app.inbox_items.len() - n_alarm);
             draw_pick(f, main, &mut app.inbox, Line::from(title), "empty · R looks for follow-ups in the last 7 days");
-            bar_text(f, bar, &app.status, " ? help · a add idea to TickTick · x dismiss / acknowledge · Enter open chat · R find ideas · q back", hints);
+            bar_text(f, bar, &app.status, " ? help · a add idea to TickTick · x dismiss / acknowledge · Enter open chat · R find ideas · Esc back · q quit", hints);
         }
         Tab::Chats => draw_chats(f, main, bar, app),
     }
@@ -1909,7 +2051,7 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
         page.scroll = page.scroll.min(max);
         let end = (page.scroll + h).min(lines.len());
         f.render_widget(Paragraph::new(lines[page.scroll..end].to_vec()).block(bordered(Line::from(title))), main);
-        bar_text(f, bar, &app.status, " j/k scroll · a ask again · q back (sb resume N / numbers in the list)", hints);
+        bar_text(f, bar, &app.status, " j/k scroll · a ask again · Esc back · q quit (sb resume N / numbers in the list)", hints);
         return;
     }
     match &mut app.mode {
@@ -1943,7 +2085,7 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
             }
             let p = Paragraph::new(w.lines[r.scroll..end].to_vec()).block(bordered(Line::from(title)));
             f.render_widget(p, main);
-            bar_text(f, bar, &app.status, " ? help · j/k scroll · space/b page · t tool calls · r resume · m continue on… · e export · q back", hints);
+            bar_text(f, bar, &app.status, " ? help · j/k scroll · space/b page · t tool calls · r resume · m continue on… · e export · Esc back · q quit", hints);
         }
         _ if cmd => {
             let q = app.parsed();
@@ -1995,7 +2137,13 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
             } else {
                 format!(" \"{}\" · {n} {}{extra}{copy}{busy} ", app.query, if n == 1 { "chat" } else { "chats" })
             };
-            let block = bordered(Line::from(title));
+            // what sb doctor would warn about, in a few words (sb doctor shows the details)
+            let line = if app.health.is_empty() {
+                Line::from(title)
+            } else {
+                Line::from(vec![Span::raw(title), Span::raw(format!("⚠ {} ", app.health.join(" · "))).fg(Color::Yellow).bold()])
+            };
+            let block = bordered(line);
             // a wide window: the list on the left, the selected chat's first and last messages on the right
             app.wide = app.preview_on && main.width >= PREVIEW_MIN_W;
             let (main, side) = if app.wide {
