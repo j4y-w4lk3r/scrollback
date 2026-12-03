@@ -2,6 +2,7 @@
 name = "scrollback"
 version = "0.7.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 anyhow = "1.0.104"

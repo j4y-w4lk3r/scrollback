@@ -131,3 +131,7 @@ committed, so every machine gets the same commit.
 ```
 cargo build --release   # Rust 2024; SQLite is bundled
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
