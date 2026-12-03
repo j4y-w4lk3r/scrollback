@@ -33,7 +33,7 @@ fn ago(rfc: &str) -> Option<(i64, String)> {
 }
 
 /// The short version for the list's title bar: only what needs you, in a few words each
-/// ("chat-sync failed", "mb1 has sb 0.6.6"). A machine that is just offline is not a problem here.
+/// ("chat-sync failed", "laptop has sb 0.6.6"). A machine that is just offline is not a problem here.
 pub fn quick_problems(c: &Connection) -> Vec<String> {
     let here = resume::this_machine();
     let primary = db::meta(c, "primary").filter(|_| db::is_replica(c)).unwrap_or_else(|| here.clone());
