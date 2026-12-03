@@ -52,6 +52,8 @@ pub struct Place {
     /// the selected chat (tool, uid) and how far down the screen it was
     sel: Option<(String, String)>,
     sel_line: usize,
+    /// the tab that was open (Chats, or a Stats view)
+    tab: Option<Tab>,
 }
 
 /// Identifies the index file and its last change: a new copy (new inode) or new chats (synced_at).
@@ -455,6 +457,7 @@ impl App {
             show_tokens: self.show_tokens,
             sel: r.map(|r| (r.tool.clone(), r.uid.clone())),
             sel_line: self.sel.unwrap_or(0).saturating_sub(self.offset),
+            tab: Some(self.tab),
         }
     }
 
@@ -474,12 +477,15 @@ impl App {
             self.sel = Some(i);
             self.offset = i.saturating_sub(p.sel_line);
         }
+        // the Stats views come back too (the Inbox opens on the list: it has its own work running)
+        if let Some(t) = p.tab.filter(|t| group(*t) == Tab::Stats) {
+            set_tab(c, self, t);
+        }
     }
 
     /// In the plain chat list with nothing open or typed: a reload won't take anything away.
     fn at_rest(&self) -> bool {
-        self.tab == Tab::Chats
-            && matches!(self.mode, Mode::List)
+        (group(self.tab) == Tab::Stats && self.tab != Tab::Machines || self.tab == Tab::Chats && matches!(self.mode, Mode::List))
             && self.help.is_none()
             && self.info.is_none()
             && self.searcher.changed.is_none()
@@ -654,7 +660,7 @@ pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>)
                 }
                 if app.index_changed && app.at_rest() {
                     let at = chrono::Local::now().format("%H:%M");
-                    return Ok(Outcome::Reopen(format!("new chats synced at {at}: the list is fresh"), app.place()));
+                    return Ok(Outcome::Reopen(format!("new chats synced at {at}: refreshed"), app.place()));
                 }
                 continue;
             }
@@ -1083,8 +1089,13 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
             match k.code {
                 KeyCode::Char('q') | KeyCode::Esc => set_tab(c, app, Tab::Chats),
                 KeyCode::Char('R') => {
-                    load_stats(c, app);
-                    app.status = "stats re-read from the index".into();
+                    if index_stamp(c, &app.db_path) != app.stamp {
+                        // a newer index copy arrived: open it (the Stats view stays)
+                        app.reopen = Some("stats re-read from the newest index".into());
+                    } else {
+                        load_stats(c, app);
+                        app.status = "stats re-read from the index".into();
+                    }
                 }
                 _ => page_key(&mut app.stats, k, app.view_h),
             }
@@ -1104,7 +1115,13 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
         Tab::Timeline => {
             match k.code {
                 KeyCode::Char('q') | KeyCode::Esc => set_tab(c, app, Tab::Chats),
-                KeyCode::Char('R') => load_timeline(c, app),
+                KeyCode::Char('R') => {
+                    if index_stamp(c, &app.db_path) != app.stamp {
+                        app.reopen = Some("timeline re-read from the newest index".into());
+                    } else {
+                        load_timeline(c, app);
+                    }
+                }
                 KeyCode::Enter => {
                     if let Some(d) = app.days.get(app.timeline.sel) {
                         app.query = format!("day:{}", d.filter());

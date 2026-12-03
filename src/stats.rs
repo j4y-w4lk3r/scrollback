@@ -143,12 +143,13 @@ pub fn compute(c: &Connection) -> Result<Stats> {
         ))?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()?;
-    // the newest reading per machine and window
+    // the newest reading per window: the limits belong to the account, not to a machine, so an
+    // older reading from another machine adds nothing (the machine is kept to say where it was read)
     let codex_limits = c
         .prepare(
             "SELECT s.machine, l.name, l.used_percent, l.window_minutes, l.resets_at, l.plan, max(l.epoch)
              FROM rate_limits l JOIN sessions s ON s.id = l.session
-             GROUP BY s.machine, l.name ORDER BY s.machine, l.name",
+             GROUP BY l.name ORDER BY l.name",
         )?
         .query_map([], |r| {
             Ok(CodexLimit {
@@ -210,6 +211,18 @@ fn bar(p: f64, w: usize) -> Span<'static> {
 
 const HEAD: Style = Style::new().fg(Color::LightBlue).add_modifier(Modifier::BOLD);
 
+/// A section title on a horizontal line: "── Title ─────…" (the screen cuts it to its width;
+/// `sb stats` cuts it to the terminal).
+pub const RULE: &str = "──";
+
+fn section(title: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{RULE} "), Style::new().fg(Color::DarkGray)),
+        Span::styled(title.to_string(), HEAD),
+        Span::styled(format!(" {}", "─".repeat(400)), Style::new().fg(Color::DarkGray)),
+    ])
+}
+
 fn tool_color(t: &str) -> Color {
     match t {
         "claude" => Color::LightRed,
@@ -224,7 +237,7 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let blank = |o: &mut Vec<Line<'static>>| o.push(Line::default());
 
-    out.push(Line::from(Span::styled("How close to the limits", HEAD)));
+    out.push(section("How close to the limits"));
     // Claude
     match &s.block {
         Some(b) if s.now < b.start + FIVE_H => {
@@ -272,9 +285,9 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
         };
         out.push(Line::from(vec![
             Span::styled("  codex   ", Style::new().fg(tool_color("codex"))),
-            Span::raw(format!("{:<5} {:<8} ", l.machine, window_name(l.window_minutes))),
+            Span::raw(format!("{:<8} ", window_name(l.window_minutes))),
             bar(l.used_percent, 20),
-            Span::raw(format!("  {reset} · plan {} · read {}", if l.plan.is_empty() { "?" } else { &l.plan }, local(l.seen))),
+            Span::raw(format!("  {reset} · plan {} · read {} on {}", if l.plan.is_empty() { "?" } else { &l.plan }, local(l.seen), l.machine)),
         ]));
     }
     out.push(Line::from(vec![
@@ -283,7 +296,7 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
     ]));
     blank(&mut out);
 
-    out.push(Line::from(Span::styled("Tokens per tool and machine", HEAD)));
+    out.push(section("Tokens per tool and machine"));
     out.push(Line::from(Span::styled(
         format!("  {:<7} {:<6} {:>9} {:>9} {:>9} {:>9}   {:<16}", "tool", "machine", "last 5h", "today", "7 days", "all", "newest data"),
         dim,
@@ -303,7 +316,7 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
         ]));
     }
     blank(&mut out);
-    out.push(Line::from(Span::styled("All time, by kind", HEAD)));
+    out.push(section("All time, by kind"));
     out.push(Line::from(Span::styled(
         format!("  {:<7} {:<6} {:>9} {:>9} {:>11} {:>10} {:>8}", "tool", "machine", "input", "output", "cache write", "cache read", "calls"),
         dim,
@@ -327,7 +340,7 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
         dim,
     )));
     blank(&mut out);
-    out.push(Line::from(Span::styled("Biggest chats", HEAD)));
+    out.push(section("Biggest chats"));
     for (i, (tok, ended, tool, machine, title)) in s.top.iter().enumerate() {
         out.push(Line::from(vec![
             Span::styled(format!("  {:>2}  {:>8}  ", i + 1, human(*tok)), Style::new().bold()),

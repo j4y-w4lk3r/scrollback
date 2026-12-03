@@ -849,8 +849,15 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Stats => {
+            // section lines run to the edge of the terminal, not past it
+            let w = crossterm::terminal::size().map(|(w, _)| w as usize).unwrap_or(100);
             for l in stats::lines(&stats::compute(&c)?) {
-                println!("{}", stats::plain(&l));
+                let t = stats::plain(&l);
+                if t.starts_with(stats::RULE) {
+                    println!("{}", t.chars().take(w).collect::<String>());
+                } else {
+                    println!("{t}");
+                }
             }
         }
         Cmd::Machines { cached } => {
