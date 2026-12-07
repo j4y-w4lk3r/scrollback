@@ -11,16 +11,24 @@ pub struct Plan {
 impl Plan {
     /// The command as you could paste it into a shell.
     pub fn display(&self) -> String {
-        self.argv.iter().map(|a| if is_plain(a) { a.clone() } else { sq(a) }).collect::<Vec<_>>().join(" ")
+        self.argv
+            .iter()
+            .map(|a| if is_plain(a) { a.clone() } else { sq(a) })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     pub fn run(&self) -> anyhow::Result<std::process::ExitStatus> {
-        Ok(std::process::Command::new(&self.argv[0]).args(&self.argv[1..]).status()?)
+        Ok(std::process::Command::new(&self.argv[0])
+            .args(&self.argv[1..])
+            .status()?)
     }
 }
 
 fn is_plain(a: &str) -> bool {
-    !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "-_./@:=+,".contains(c))
+    !a.is_empty()
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./@:=+,".contains(c))
 }
 
 /// POSIX single-quote.
@@ -60,7 +68,10 @@ pub fn set_config(key: &str, value: &str) -> std::io::Result<()> {
 pub fn set_config_in(text: &str, key: &str, value: &str) -> String {
     let is_key = |l: &str| {
         let l = l.trim();
-        !l.starts_with('#') && l.split_once('=').or_else(|| l.split_once(':')).is_some_and(|(k, _)| k.trim() == key)
+        !l.starts_with('#')
+            && l.split_once('=')
+                .or_else(|| l.split_once(':'))
+                .is_some_and(|(k, _)| k.trim() == key)
     };
     let mut out: Vec<String> = Vec::new();
     let mut done = false;
@@ -104,8 +115,17 @@ pub fn this_machine() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            let o = std::process::Command::new("uname").arg("-n").output().ok()?;
-            Some(String::from_utf8_lossy(&o.stdout).trim().split('.').next()?.to_string())
+            let o = std::process::Command::new("uname")
+                .arg("-n")
+                .output()
+                .ok()?;
+            Some(
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .split('.')
+                    .next()?
+                    .to_string(),
+            )
         })
         .unwrap_or_default()
 }
@@ -126,14 +146,27 @@ pub fn ssh_for(machine: &str, hosts: &str, tty: bool) -> Vec<String> {
         .map(|(_, cmd)| cmd.split_whitespace().map(String::from).collect())
         .or_else(|| {
             let host = tailnet_name(machine)?;
-            Some(vec!["tailscale".into(), "ssh".into(), format!("{}@{host}", this_user()?), "-t".into()])
+            Some(vec![
+                "tailscale".into(),
+                "ssh".into(),
+                format!("{}@{host}", this_user()?),
+                "-t".into(),
+            ])
         })
         .unwrap_or_else(|| vec!["ssh".into(), "-t".into(), machine.into()]);
     if !tty {
         argv.retain(|a| a != "-t" && a != "-tt");
     }
     if argv[0] == "ssh" && !argv.iter().any(|a| a.contains("BatchMode")) {
-        argv.splice(1..1, ["-o".to_string(), "BatchMode=yes".into(), "-o".into(), "ConnectTimeout=5".into()]);
+        argv.splice(
+            1..1,
+            [
+                "-o".to_string(),
+                "BatchMode=yes".into(),
+                "-o".into(),
+                "ConnectTimeout=5".into(),
+            ],
+        );
     }
     argv
 }
@@ -144,8 +177,16 @@ pub fn tailnet() -> &'static [(String, String, String)] {
     static T: std::sync::OnceLock<Vec<(String, String, String)>> = std::sync::OnceLock::new();
     T.get_or_init(|| {
         let mut out = Vec::new();
-        let Ok(o) = std::process::Command::new("tailscale").args(["status", "--json"]).stderr(std::process::Stdio::null()).output() else { return out };
-        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else { return out };
+        let Ok(o) = std::process::Command::new("tailscale")
+            .args(["status", "--json"])
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            return out;
+        };
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) else {
+            return out;
+        };
         let node = |p: &serde_json::Value| {
             let s = |k: &str| p.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
             let dns = s("DNSName").split('.').next().unwrap_or("").to_lowercase();
@@ -166,12 +207,18 @@ pub fn tailnet() -> &'static [(String, String, String)] {
 pub fn tailnet_name(machine: &str) -> Option<String> {
     let m = machine.to_lowercase();
     let t = tailnet();
-    t.iter().find(|(_, dns, _)| *dns == m).or_else(|| t.iter().find(|(h, _, _)| *h == m)).map(|(_, dns, _)| dns.clone())
+    t.iter()
+        .find(|(_, dns, _)| *dns == m)
+        .or_else(|| t.iter().find(|(h, _, _)| *h == m))
+        .map(|(_, dns, _)| dns.clone())
 }
 
 /// The login name sb runs as (the same name is used on the other machines).
 pub fn this_user() -> Option<String> {
-    std::env::var("USER").ok().or_else(|| std::env::var("LOGNAME").ok()).filter(|u| !u.is_empty())
+    std::env::var("USER")
+        .ok()
+        .or_else(|| std::env::var("LOGNAME").ok())
+        .filter(|u| !u.is_empty())
 }
 
 pub fn hosts_file() -> String {
@@ -243,11 +290,20 @@ pub fn plan(r: &SessionRow, here: &str, hosts: &str) -> Plan {
         _ => (r.project.clone(), format!("exec claude --resume {id}")),
     };
     // ~/.local/bin is where claude/cursor-agent live and it's not always on a non-login PATH
-    let script = format!("export PATH=\"$HOME/.local/bin:$PATH\"; cd {} 2>/dev/null; {cmd}", cd_arg(&dir));
+    let script = format!(
+        "export PATH=\"$HOME/.local/bin:$PATH\"; cd {} 2>/dev/null; {cmd}",
+        cd_arg(&dir)
+    );
     if local {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        let shell = if Path::new(&shell).is_file() { shell } else { "/bin/sh".into() };
-        return Plan { argv: vec![shell, "-lc".into(), script] };
+        let shell = if Path::new(&shell).is_file() {
+            shell
+        } else {
+            "/bin/sh".into()
+        };
+        return Plan {
+            argv: vec![shell, "-lc".into(), script],
+        };
     }
     let mut argv = ssh_for(&r.machine, hosts, true);
     argv.push(format!("exec $SHELL -lc {}", sq(&script)));
@@ -259,9 +315,18 @@ mod tests {
     #[test]
     fn set_config_replaces_or_adds() {
         let t = "# c\nmachine = desk\nhints = on\n";
-        assert_eq!(super::set_config_in(t, "hints", "off"), "# c\nmachine = desk\nhints = off\n");
-        assert_eq!(super::set_config_in("machine = desk", "hints", "on"), "machine = desk\nhints = on\n");
-        assert_eq!(super::config_in(&super::set_config_in("", "hints", "on"), "hints").as_deref(), Some("on"));
+        assert_eq!(
+            super::set_config_in(t, "hints", "off"),
+            "# c\nmachine = desk\nhints = off\n"
+        );
+        assert_eq!(
+            super::set_config_in("machine = desk", "hints", "on"),
+            "machine = desk\nhints = on\n"
+        );
+        assert_eq!(
+            super::config_in(&super::set_config_in("", "hints", "on"), "hints").as_deref(),
+            Some("on")
+        );
     }
 
     use super::*;
@@ -293,12 +358,30 @@ mod tests {
     #[test]
     fn codex_remote() {
         let p = plan(&row("codex", "desk", "/srv/x"), "box", "laptop: other");
-        assert_eq!(&p.argv[..7], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-t", "desk"]);
+        assert_eq!(
+            &p.argv[..7],
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-t",
+                "desk"
+            ]
+        );
         assert!(p.argv[7].starts_with("exec $SHELL -lc '"), "{}", p.argv[7]);
-        assert!(p.argv[7].contains("exec codex resume abc-123"), "{}", p.argv[7]);
+        assert!(
+            p.argv[7].contains("exec codex resume abc-123"),
+            "{}",
+            p.argv[7]
+        );
         // background checks: no tty; tailscale ssh is left as it is (already key-only)
         assert!(!ssh_for("desk", "", false).contains(&"-t".to_string()));
-        assert_eq!(ssh_for("mac", "mac: tailscale ssh al@mac -t", false), ["tailscale", "ssh", "al@mac"]);
+        assert_eq!(
+            ssh_for("mac", "mac: tailscale ssh al@mac -t", false),
+            ["tailscale", "ssh", "al@mac"]
+        );
     }
 
     #[test]
@@ -306,8 +389,16 @@ mod tests {
         let hosts = "# my machines\nmac: tailscale ssh al@mac -t\n";
         let p = plan(&row("cursor", "mac", "Users-al-Downloads"), "box", hosts);
         assert_eq!(&p.argv[..4], ["tailscale", "ssh", "al@mac", "-t"]);
-        assert!(p.argv[4].contains("--workspace /Users/al/Downloads"), "{}", p.argv[4]);
-        assert!(p.argv[4].contains("cursor-agent") && p.argv[4].contains("--resume="), "{}", p.argv[4]);
+        assert!(
+            p.argv[4].contains("--workspace /Users/al/Downloads"),
+            "{}",
+            p.argv[4]
+        );
+        assert!(
+            p.argv[4].contains("cursor-agent") && p.argv[4].contains("--resume="),
+            "{}",
+            p.argv[4]
+        );
     }
 
     #[test]
@@ -331,14 +422,26 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sb-cd-{}", std::process::id()));
         std::fs::create_dir_all(base.join("my-app/src")).unwrap();
         std::fs::create_dir_all(base.join(".config/tmux")).unwrap();
-        let pre = base.to_string_lossy().trim_start_matches('/').replace('/', "-");
+        let pre = base
+            .to_string_lossy()
+            .trim_start_matches('/')
+            .replace('/', "-");
         let enc = format!("{pre}-my-app-src");
-        assert_eq!(cursor_dir(&enc, true, None), base.join("my-app/src").to_string_lossy());
+        assert_eq!(
+            cursor_dir(&enc, true, None),
+            base.join("my-app/src").to_string_lossy()
+        );
         // dots are dropped in Cursor's names
-        assert_eq!(cursor_dir(&format!("{pre}-config-tmux"), true, None), base.join(".config/tmux").to_string_lossy());
+        assert_eq!(
+            cursor_dir(&format!("{pre}-config-tmux"), true, None),
+            base.join(".config/tmux").to_string_lossy()
+        );
         assert_eq!(cursor_dir("no-such-dir-anywhere", true, None), "~");
         // the folder check's answer wins (e.g. a dir with a dash on another machine)
-        assert_eq!(cursor_dir("home-al-my-app", false, Some("/home/al/my-app")), "/home/al/my-app");
+        assert_eq!(
+            cursor_dir("home-al-my-app", false, Some("/home/al/my-app")),
+            "/home/al/my-app"
+        );
         assert_eq!(cursor_dir("home-al-x", false, None), "/home/al/x");
         std::fs::remove_dir_all(base).ok();
     }

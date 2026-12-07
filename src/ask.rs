@@ -2,7 +2,7 @@
 //! them and cite the chats by their sb number.
 use crate::db::{self, Filter, SessionRow};
 use crate::{claude, redact, when};
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -15,16 +15,19 @@ Cite the chats you used inline like [12 14/11/2026 Title] using the number, date
 in each chat's header. Secrets appear as [redacted:…]; never try to reconstruct them.";
 
 const STOP: &[&str] = &[
-    "the", "and", "for", "how", "did", "what", "when", "where", "why", "who", "was", "were", "are", "is", "we", "our", "you",
-    "your", "with", "this", "that", "from", "into", "have", "has", "had", "can", "could", "would", "should", "about", "which",
-    "there", "then", "than", "them", "they", "it's", "its", "not", "but", "all", "any", "out", "use", "used", "does", "doing",
+    "the", "and", "for", "how", "did", "what", "when", "where", "why", "who", "was", "were", "are",
+    "is", "we", "our", "you", "your", "with", "this", "that", "from", "into", "have", "has", "had",
+    "can", "could", "would", "should", "about", "which", "there", "then", "than", "them", "they",
+    "it's", "its", "not", "but", "all", "any", "out", "use", "used", "does", "doing",
 ];
 
 /// The search words of a question.
 pub fn words(q: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in q.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.')) {
-        let w = w.trim_matches(|c: char| c == '.' || c == '-').to_lowercase();
+        let w = w
+            .trim_matches(|c: char| c == '.' || c == '-')
+            .to_lowercase();
         if w.chars().count() >= 3 && !STOP.contains(&w.as_str()) && !out.contains(&w) {
             out.push(w);
         }
@@ -48,7 +51,11 @@ pub fn context(c: &Connection, question: &str) -> Result<(String, Vec<Cited>)> {
     if ws.is_empty() {
         bail!("no words to search for in the question");
     }
-    let fts = ws.iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect::<Vec<_>>().join(" OR ");
+    let fts = ws
+        .iter()
+        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
     let mut st = c.prepare(
         "SELECT m.session, m.text, m.ts, m.role FROM messages_fts f JOIN messages m ON m.id=f.rowid
          JOIN sessions s ON s.id=m.session
@@ -56,12 +63,22 @@ pub fn context(c: &Connection, question: &str) -> Result<(String, Vec<Cited>)> {
          ORDER BY bm25(messages_fts) LIMIT 300",
     )?;
     let hits = st
-        .query_map([&fts], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), r.get::<_, String>(3)?)))?
+        .query_map([&fts], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, String>(3)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // the numbers `sb list` uses
     let listed = db::sessions(c, None, Filter::default())?;
-    let number: HashMap<(String, String), (usize, SessionRow)> =
-        listed.into_iter().enumerate().map(|(i, r)| ((r.tool.clone(), r.uid.clone()), (i + 1, r))).collect();
+    let number: HashMap<(String, String), (usize, SessionRow)> = listed
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| ((r.tool.clone(), r.uid.clone()), (i + 1, r)))
+        .collect();
     // copies of one chat (same tool + id, synced from several machines) count as one
     let mut first_sid: HashMap<(String, String), i64> = HashMap::new();
     let mut order: Vec<i64> = Vec::new();
@@ -73,7 +90,10 @@ pub fn context(c: &Connection, question: &str) -> Result<(String, Vec<Cited>)> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let sid = *first_sid.entry(key).or_insert(sid);
-        if per.get(&sid).is_some_and(|e| e.iter().any(|(t, _, _)| *t == text)) {
+        if per
+            .get(&sid)
+            .is_some_and(|e| e.iter().any(|(t, _, _)| *t == text))
+        {
             continue; // the same message in another copy
         }
         let e = per.entry(sid).or_default();
@@ -90,13 +110,32 @@ pub fn context(c: &Connection, question: &str) -> Result<(String, Vec<Cited>)> {
     let mut out = String::from("<chats>\n");
     let mut cited = Vec::new();
     for sid in order {
-        let (tool, uid): (String, String) =
-            c.query_row("SELECT tool, coalesce(uid,'') FROM sessions WHERE id=?1", [sid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let (tool, uid): (String, String) = c.query_row(
+            "SELECT tool, coalesce(uid,'') FROM sessions WHERE id=?1",
+            [sid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let (n, row) = match number.get(&(tool.clone(), uid)) {
             Some((n, r)) => (Some(*n), r.clone()),
-            None => (None, db::sessions(c, None, Filter { hidden: true, helpers: true })?.into_iter().find(|r| r.id == sid).unwrap_or_default()),
+            None => (
+                None,
+                db::sessions(
+                    c,
+                    None,
+                    Filter {
+                        hidden: true,
+                        helpers: true,
+                    },
+                )?
+                .into_iter()
+                .find(|r| r.id == sid)
+                .unwrap_or_default(),
+            ),
         };
-        let date = when::date_time(&row.ended).chars().take(10).collect::<String>();
+        let date = when::date_time(&row.ended)
+            .chars()
+            .take(10)
+            .collect::<String>();
         out.push_str(&format!(
             "\n## [{} {date} {}] ({} on {})\n",
             n.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
@@ -106,7 +145,11 @@ pub fn context(c: &Connection, question: &str) -> Result<(String, Vec<Cited>)> {
         ));
         for (text, ts, role) in per.remove(&sid).unwrap_or_default() {
             let who = if role == "user" { "person" } else { "agent" };
-            out.push_str(&format!("{who} {}: {}\n", when::date_time(&ts), claude::cut(&redact::redact(&text).0, 700)));
+            out.push_str(&format!(
+                "{who} {}: {}\n",
+                when::date_time(&ts),
+                claude::cut(&redact::redact(&text).0, 700)
+            ));
         }
         cited.push(Cited { number: n, row });
         if out.len() > 14_000 {
@@ -124,7 +167,10 @@ pub fn ask(c: &Connection, question: &str) -> Result<Answer> {
     }
     let body = format!("{ctx}\nQuestion: {question}\n");
     let text = claude::ask("sonnet", SYSTEM, &body, Duration::from_secs(240))?;
-    Ok(Answer { text: text.trim().to_string(), chats })
+    Ok(Answer {
+        text: text.trim().to_string(),
+        chats,
+    })
 }
 
 /// The answer and the chats it was given, as lines.
@@ -135,7 +181,9 @@ pub fn lines(a: &Answer) -> Vec<String> {
     for ch in &a.chats {
         out.push(format!(
             "  {:>3}  {}  {:<6} {:<5} {}",
-            ch.number.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+            ch.number
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
             when::date_time(&ch.row.ended),
             ch.row.tool,
             ch.row.machine,
@@ -152,7 +200,10 @@ mod tests {
 
     #[test]
     fn question_words_and_context() {
-        assert_eq!(words("How did we fix the e1000e NIC?"), ["fix", "e1000e", "nic"]);
+        assert_eq!(
+            words("How did we fix the e1000e NIC?"),
+            ["fix", "e1000e", "nic"]
+        );
         let dir = std::env::temp_dir().join(format!("sb-ask-{}", std::process::id()));
         let c = db::open(&dir.join("t.db")).unwrap();
         c.execute(

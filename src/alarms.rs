@@ -35,7 +35,11 @@ impl Alarm {
 
 fn local(epoch: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local.timestamp_opt(epoch, 0).single().map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default()
+    chrono::Local
+        .timestamp_opt(epoch, 0)
+        .single()
+        .map(|d| d.format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// Alarms not acknowledged yet, newest first.
@@ -59,7 +63,8 @@ pub fn open(c: &Connection) -> Result<Vec<Alarm>> {
 }
 
 pub fn count(c: &Connection) -> i64 {
-    c.query_row("SELECT count(*) FROM alarms WHERE ack=0", [], |r| r.get(0)).unwrap_or(0)
+    c.query_row("SELECT count(*) FROM alarms WHERE ack=0", [], |r| r.get(0))
+        .unwrap_or(0)
 }
 
 /// Acknowledge one alarm (Some(id)) or all of them (None). Returns how many.
@@ -81,23 +86,38 @@ mod tests {
         let root = base.join("chats/box/claude/p");
         std::fs::create_dir_all(&root).unwrap();
         let line = |id: &str, text: &str| {
-            format!(r#"{{"type":"user","sessionId":"{id}","timestamp":"2026-11-15T10:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#)
+            format!(
+                r#"{{"type":"user","sessionId":"{id}","timestamp":"2026-11-15T10:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+            )
         };
         let old = format!("sk-ant-api03-{}", "a".repeat(90));
-        std::fs::write(root.join("a.jsonl"), line("a", &format!("old key {old}")) + "\n").unwrap();
+        std::fs::write(
+            root.join("a.jsonl"),
+            line("a", &format!("old key {old}")) + "\n",
+        )
+        .unwrap();
         let mut c = crate::db::open(&base.join("t.db")).unwrap();
         let st = crate::db::index(&mut c, &base.join("chats"), false).unwrap();
         assert_eq!((st.indexed, st.alarms), (1, 0)); // baseline
         assert_eq!(count(&c), 0);
         let new = format!("ghp_{}", "Zx9".repeat(12));
-        std::fs::write(root.join("b.jsonl"), line("b", &format!("new token {new}, old again {old}")) + "\n").unwrap();
+        std::fs::write(
+            root.join("b.jsonl"),
+            line("b", &format!("new token {new}, old again {old}")) + "\n",
+        )
+        .unwrap();
         let st = crate::db::index(&mut c, &base.join("chats"), false).unwrap();
         assert_eq!(st.alarms, 1);
         let a = open(&c).unwrap();
-        assert_eq!((a[0].rule.as_str(), a[0].prefix.as_str(), a[0].len), ("github-token", "ghp_", 40));
+        assert_eq!(
+            (a[0].rule.as_str(), a[0].prefix.as_str(), a[0].len),
+            ("github-token", "ghp_", 40)
+        );
         assert!(!a[0].line().contains("Zx9"));
         // the stored text is masked, and nothing in the alarms table holds the value
-        let stored: String = c.query_row("SELECT group_concat(text) FROM messages", [], |r| r.get(0)).unwrap();
+        let stored: String = c
+            .query_row("SELECT group_concat(text) FROM messages", [], |r| r.get(0))
+            .unwrap();
         assert!(!stored.contains(&new) && !stored.contains(&old));
         assert_eq!(ack(&c, None).unwrap(), 1);
         assert_eq!(count(&c), 0);

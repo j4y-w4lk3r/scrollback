@@ -5,7 +5,7 @@
 use crate::db;
 use crate::redact::redact;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -69,7 +69,11 @@ pub fn tidy(raw: &str) -> Option<String> {
         t = format!("{}…", t.trim_end_matches([',', ';', ':', '-', ' ']));
     }
     let lower = t.to_lowercase();
-    if t.chars().count() < 3 || lower.starts_with("i can't") || lower.starts_with("i cannot") || lower.starts_with("sorry") {
+    if t.chars().count() < 3
+        || lower.starts_with("i can't")
+        || lower.starts_with("i cannot")
+        || lower.starts_with("sorry")
+    {
         return None;
     }
     Some(t)
@@ -91,9 +95,16 @@ pub struct Opts {
 
 /// Sessions to title, newest first.
 fn todo(c: &Connection, all: bool) -> Result<Vec<i64>> {
-    let w = if all { "" } else { "AND coalesce(ai_title,'') = ''" };
+    let w = if all {
+        ""
+    } else {
+        "AND coalesce(ai_title,'') = ''"
+    };
     let sql = format!("SELECT id FROM sessions WHERE n_msgs > 0 {w} ORDER BY ended DESC");
-    let ids = c.prepare(&sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+    let ids = c
+        .prepare(&sql)?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
     Ok(ids)
 }
 
@@ -117,24 +128,35 @@ pub fn run(c: &Connection, o: &Opts) -> Result<(usize, usize)> {
     }
     if o.dry_run {
         for (id, text) in &jobs {
-            let old: String = c.query_row("SELECT title FROM sessions WHERE id=?1", params![id], |r| r.get(0))?;
-            println!("#{id}  {} chars would be sent  (auto title: {old})", text.len());
+            let old: String =
+                c.query_row("SELECT title FROM sessions WHERE id=?1", params![id], |r| {
+                    r.get(0)
+                })?;
+            println!(
+                "#{id}  {} chars would be sent  (auto title: {old})",
+                text.len()
+            );
         }
         return Ok((0, 0));
     }
     let total = jobs.len();
     jobs.reverse(); // workers pop from the end: newest first
-    println!("titles: asking Claude for {total} titles ({} at a time)", o.jobs);
+    println!(
+        "titles: asking Claude for {total} titles ({} at a time)",
+        o.jobs
+    );
     let queue = std::sync::Arc::new(std::sync::Mutex::new(jobs));
     let (tx, rx) = mpsc::channel::<(i64, Result<String>)>();
     let mut workers = Vec::new();
     for _ in 0..o.jobs.max(1) {
         let q = queue.clone();
         let tx = tx.clone();
-        workers.push(std::thread::spawn(move || loop {
-            let next = q.lock().map(|mut v| v.pop()).unwrap_or(None);
-            let Some((id, text)) = next else { break };
-            let _ = tx.send((id, ask(&text)));
+        workers.push(std::thread::spawn(move || {
+            loop {
+                let next = q.lock().map(|mut v| v.pop()).unwrap_or(None);
+                let Some((id, text)) = next else { break };
+                let _ = tx.send((id, ask(&text)));
+            }
         }));
     }
     drop(tx);
@@ -167,13 +189,22 @@ mod tests {
 
     #[test]
     fn tidy_cleans_answers() {
-        assert_eq!(tidy("\"Restic backup excludes.\"\n").as_deref(), Some("Restic backup excludes"));
-        assert_eq!(tidy("Title: Fix the Dell input").as_deref(), Some("Fix the Dell input"));
+        assert_eq!(
+            tidy("\"Restic backup excludes.\"\n").as_deref(),
+            Some("Restic backup excludes")
+        );
+        assert_eq!(
+            tidy("Title: Fix the Dell input").as_deref(),
+            Some("Fix the Dell input")
+        );
         assert_eq!(tidy("**Bold title**").as_deref(), Some("Bold title"));
         assert!(tidy("").is_none());
         assert!(tidy("I can't help with that").is_none());
         let long = tidy(&"word ".repeat(30)).unwrap();
-        assert!(long.chars().count() <= MAX_TITLE + 1 && long.ends_with('…'), "{long}");
+        assert!(
+            long.chars().count() <= MAX_TITLE + 1 && long.ends_with('…'),
+            "{long}"
+        );
     }
 
     #[test]

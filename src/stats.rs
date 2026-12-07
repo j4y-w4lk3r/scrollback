@@ -8,7 +8,7 @@ use ratatui::{
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
 };
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 const FIVE_H: i64 = 5 * 3600;
 
@@ -28,7 +28,11 @@ fn now() -> i64 {
 }
 
 fn local(epoch: i64) -> String {
-    Local.timestamp_opt(epoch, 0).single().map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default()
+    Local
+        .timestamp_opt(epoch, 0)
+        .single()
+        .map(|d| d.format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -86,7 +90,10 @@ pub fn last_block(calls: &[(i64, String, i64)]) -> Option<Block> {
     let mut cur: Option<Block> = None;
     for (t, m, tok) in calls {
         if cur.as_ref().is_none_or(|b| *t >= b.start + FIVE_H) {
-            cur = Some(Block { start: t - t.rem_euclid(3600), ..Default::default() });
+            cur = Some(Block {
+                start: t - t.rem_euclid(3600),
+                ..Default::default()
+            });
         }
         let b = cur.as_mut().expect("set above");
         b.tokens += tok;
@@ -179,8 +186,19 @@ pub fn compute(c: &Connection) -> Result<Stats> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let cursor_chats = c.query_row("SELECT count(*) FROM sessions WHERE tool='cursor'", [], |r| r.get(0))?;
-    Ok(Stats { totals, block: last_block(&calls), codex_limits, top, cursor_chats, now })
+    let cursor_chats = c.query_row(
+        "SELECT count(*) FROM sessions WHERE tool='cursor'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(Stats {
+        totals,
+        block: last_block(&calls),
+        codex_limits,
+        top,
+        cursor_chats,
+        now,
+    })
 }
 
 fn window_name(min: i64) -> String {
@@ -206,10 +224,15 @@ fn pct_color(p: f64) -> Color {
 /// A bar like "████████░░░░░░░░ 50%".
 fn bar(p: f64, w: usize) -> Span<'static> {
     let full = ((p.clamp(0.0, 100.0) / 100.0) * w as f64).round() as usize;
-    Span::styled(format!("{}{} {p:>3.0}%", "█".repeat(full), "░".repeat(w - full)), Style::new().fg(pct_color(p)))
+    Span::styled(
+        format!("{}{} {p:>3.0}%", "█".repeat(full), "░".repeat(w - full)),
+        Style::new().fg(pct_color(p)),
+    )
 }
 
-const HEAD: Style = Style::new().fg(Color::LightBlue).add_modifier(Modifier::BOLD);
+const HEAD: Style = Style::new()
+    .fg(Color::LightBlue)
+    .add_modifier(Modifier::BOLD);
 
 /// A section title on a horizontal line: "── Title ─────…" (the screen cuts it to its width;
 /// `sb stats` cuts it to the terminal).
@@ -219,7 +242,10 @@ fn section(title: &str) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{RULE} "), Style::new().fg(Color::DarkGray)),
         Span::styled(title.to_string(), HEAD),
-        Span::styled(format!(" {}", "─".repeat(400)), Style::new().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" {}", "─".repeat(400)),
+            Style::new().fg(Color::DarkGray),
+        ),
     ])
 }
 
@@ -242,7 +268,11 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
     match &s.block {
         Some(b) if s.now < b.start + FIVE_H => {
             let left = (b.start + FIVE_H - s.now) / 60;
-            let machines: Vec<String> = b.by_machine.iter().map(|(m, n)| format!("{m} {}", human(*n))).collect();
+            let machines: Vec<String> = b
+                .by_machine
+                .iter()
+                .map(|(m, n)| format!("{m} {}", human(*n)))
+                .collect();
             out.push(Line::from(vec![
                 Span::styled("  claude  ", Style::new().fg(tool_color("claude"))),
                 Span::raw(format!(
@@ -259,7 +289,11 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
         }
         Some(b) => out.push(Line::from(vec![
             Span::styled("  claude  ", Style::new().fg(tool_color("claude"))),
-            Span::raw(format!("no 5-hour block running (the last one started {}, {} tokens)", local(b.start), human(b.tokens))),
+            Span::raw(format!(
+                "no 5-hour block running (the last one started {}, {} tokens)",
+                local(b.start),
+                human(b.tokens)
+            )),
         ])),
         None => out.push(Line::from(vec![
             Span::styled("  claude  ", Style::new().fg(tool_color("claude"))),
@@ -287,23 +321,37 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
             Span::styled("  codex   ", Style::new().fg(tool_color("codex"))),
             Span::raw(format!("{:<8} ", window_name(l.window_minutes))),
             bar(l.used_percent, 20),
-            Span::raw(format!("  {reset} · plan {} · read {} on {}", if l.plan.is_empty() { "?" } else { &l.plan }, local(l.seen), l.machine)),
+            Span::raw(format!(
+                "  {reset} · plan {} · read {} on {}",
+                if l.plan.is_empty() { "?" } else { &l.plan },
+                local(l.seen),
+                l.machine
+            )),
         ]));
     }
     out.push(Line::from(vec![
         Span::styled("  cursor  ", Style::new().fg(tool_color("cursor"))),
-        Span::raw(format!("n/a: Cursor's chat files have no token or limit data ({} chats)", s.cursor_chats)),
+        Span::raw(format!(
+            "n/a: Cursor's chat files have no token or limit data ({} chats)",
+            s.cursor_chats
+        )),
     ]));
     blank(&mut out);
 
     out.push(section("Tokens per tool and machine"));
     out.push(Line::from(Span::styled(
-        format!("  {:<7} {:<6} {:>9} {:>9} {:>9} {:>9}   {:<16}", "tool", "machine", "last 5h", "today", "7 days", "all", "newest data"),
+        format!(
+            "  {:<7} {:<6} {:>9} {:>9} {:>9} {:>9}   {:<16}",
+            "tool", "machine", "last 5h", "today", "7 days", "all", "newest data"
+        ),
         dim,
     )));
     for t in &s.totals {
         out.push(Line::from(vec![
-            Span::styled(format!("  {:<7} ", t.tool), Style::new().fg(tool_color(&t.tool))),
+            Span::styled(
+                format!("  {:<7} ", t.tool),
+                Style::new().fg(tool_color(&t.tool)),
+            ),
             Span::raw(format!("{:<6} ", t.machine)).fg(Color::Cyan),
             Span::raw(format!(
                 "{:>9} {:>9} {:>9} {:>9}   ",
@@ -312,18 +360,31 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
                 human(t.week),
                 human(t.all)
             )),
-            Span::styled(if t.newest > 0 { local(t.newest) } else { "-".into() }, dim),
+            Span::styled(
+                if t.newest > 0 {
+                    local(t.newest)
+                } else {
+                    "-".into()
+                },
+                dim,
+            ),
         ]));
     }
     blank(&mut out);
     out.push(section("All time, by kind"));
     out.push(Line::from(Span::styled(
-        format!("  {:<7} {:<6} {:>9} {:>9} {:>11} {:>10} {:>8}", "tool", "machine", "input", "output", "cache write", "cache read", "calls"),
+        format!(
+            "  {:<7} {:<6} {:>9} {:>9} {:>11} {:>10} {:>8}",
+            "tool", "machine", "input", "output", "cache write", "cache read", "calls"
+        ),
         dim,
     )));
     for t in &s.totals {
         out.push(Line::from(vec![
-            Span::styled(format!("  {:<7} ", t.tool), Style::new().fg(tool_color(&t.tool))),
+            Span::styled(
+                format!("  {:<7} ", t.tool),
+                Style::new().fg(tool_color(&t.tool)),
+            ),
             Span::raw(format!("{:<6} ", t.machine)).fg(Color::Cyan),
             Span::raw(format!(
                 "{:>9} {:>9} {:>11} {:>10} {:>8}",
@@ -343,7 +404,10 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
     out.push(section("Biggest chats"));
     for (i, (tok, ended, tool, machine, title)) in s.top.iter().enumerate() {
         out.push(Line::from(vec![
-            Span::styled(format!("  {:>2}  {:>8}  ", i + 1, human(*tok)), Style::new().bold()),
+            Span::styled(
+                format!("  {:>2}  {:>8}  ", i + 1, human(*tok)),
+                Style::new().bold(),
+            ),
             Span::styled(format!("{}  ", when::date_time(ended)), dim),
             Span::styled(format!("{tool:<6} "), Style::new().fg(tool_color(tool))),
             Span::raw(format!("{machine:<5} ")).fg(Color::Cyan),
@@ -389,6 +453,9 @@ mod tests {
         let b = last_block(&calls).unwrap();
         assert_eq!(b.start, t0 + 5 * h);
         assert_eq!((b.tokens, b.calls), (8, 2));
-        assert_eq!(b.by_machine, vec![("a".to_string(), 7), ("b".to_string(), 1)]);
+        assert_eq!(
+            b.by_machine,
+            vec![("a".to_string(), 7), ("b".to_string(), 1)]
+        );
     }
 }

@@ -2,7 +2,7 @@
 use crate::parse::{self, Tool};
 use crate::redact::redact;
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -52,7 +52,10 @@ pub fn open(path: &Path) -> Result<Connection> {
         c.execute_batch("ALTER TABLE sessions ADD COLUMN custom_title TEXT")?;
     }
     // v0.3: a title written by Claude (`sb titles`), and whether each chat's folder still exists
-    if !c.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='ai_title'")?.exists([])? {
+    if !c
+        .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='ai_title'")?
+        .exists([])?
+    {
         c.execute_batch("ALTER TABLE sessions ADD COLUMN ai_title TEXT")?;
     }
     c.execute_batch(
@@ -62,12 +65,20 @@ pub fn open(path: &Path) -> Result<Connection> {
     )?;
     // v0.4: helper chats (subagents/forks), tokens per chat, token usage per model call,
     // Codex rate-limit readings, and the per-machine tool status (Machines tab)
-    for (col, decl) in [("helper", "INTEGER DEFAULT 0"), ("tokens", "INTEGER DEFAULT 0")] {
-        if !c.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name=?1")?.exists([col])? {
+    for (col, decl) in [
+        ("helper", "INTEGER DEFAULT 0"),
+        ("tokens", "INTEGER DEFAULT 0"),
+    ] {
+        if !c
+            .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name=?1")?
+            .exists([col])?
+        {
             c.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {col} {decl}"))?;
         }
     }
-    let had_usage = c.prepare("SELECT 1 FROM sqlite_master WHERE name='usage'")?.exists([])?;
+    let had_usage = c
+        .prepare("SELECT 1 FROM sqlite_master WHERE name='usage'")?
+        .exists([])?;
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS usage(
            session INTEGER REFERENCES sessions(id) ON DELETE CASCADE, epoch INTEGER, model TEXT,
@@ -113,7 +124,8 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// A value from the meta table.
 pub fn meta(c: &Connection, key: &str) -> Option<String> {
-    c.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0)).ok()
+    c.query_row("SELECT value FROM meta WHERE key=?1", [key], |r| r.get(0))
+        .ok()
 }
 
 pub fn set_meta(c: &Connection, key: &str, value: &str) -> Result<()> {
@@ -127,7 +139,14 @@ pub fn is_replica(c: &Connection) -> bool {
 }
 
 /// Remember that a chat was continued on `to` in `dir`.
-pub fn record_move(c: &Connection, uid: &str, tool: &str, from: &str, to: &str, dir: &str) -> Result<()> {
+pub fn record_move(
+    c: &Connection,
+    uid: &str,
+    tool: &str,
+    from: &str,
+    to: &str,
+    dir: &str,
+) -> Result<()> {
     let last: Option<(String, String)> = c
         .query_row(
             "SELECT to_machine, dir FROM moves WHERE uid=?1 AND tool=?2 ORDER BY at DESC, rowid DESC LIMIT 1",
@@ -147,7 +166,10 @@ pub fn record_move(c: &Connection, uid: &str, tool: &str, from: &str, to: &str, 
 
 /// The archived transcript file of a session (a path on the primary).
 pub fn transcript_path(c: &Connection, session: i64) -> Option<String> {
-    c.query_row("SELECT path FROM files WHERE session=?1", [session], |r| r.get(0)).ok()
+    c.query_row("SELECT path FROM files WHERE session=?1", [session], |r| {
+        r.get(0)
+    })
+    .ok()
 }
 
 /// A session by tool + machine + uid (stable across machines, unlike the row id).
@@ -191,8 +213,13 @@ pub fn index(c: &mut Connection, root: &Path, verbose: bool) -> Result<IndexStat
         let machine = m.file_name().to_string_lossy().into_owned();
         for t in std::fs::read_dir(m.path())? {
             let t = t?;
-            let Some(tool) = Tool::from_dir(&t.file_name().to_string_lossy()) else { continue };
-            for e in walkdir::WalkDir::new(t.path()).into_iter().filter_map(|e| e.ok()) {
+            let Some(tool) = Tool::from_dir(&t.file_name().to_string_lossy()) else {
+                continue;
+            };
+            for e in walkdir::WalkDir::new(t.path())
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
                 if !e.file_type().is_file() || !parse::is_transcript(tool, e.path()) {
                     continue;
                 }
@@ -214,30 +241,45 @@ pub fn index(c: &mut Connection, root: &Path, verbose: bool) -> Result<IndexStat
     Ok(st)
 }
 
-fn index_file(c: &mut Connection, machine: &str, tool: Tool, path: &Path, baseline: bool, st: &mut IndexStats) -> Result<bool> {
+fn index_file(
+    c: &mut Connection,
+    machine: &str,
+    tool: Tool,
+    path: &Path,
+    baseline: bool,
+    st: &mut IndexStats,
+) -> Result<bool> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len() as i64;
     let mtime = meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let key = path.to_string_lossy().into_owned();
     let prev: Option<(i64, i64, Option<i64>)> = c
-        .query_row("SELECT size, mtime, session FROM files WHERE path=?1", [&key], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT size, mtime, session FROM files WHERE path=?1",
+            [&key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .ok();
     if let Some((s, m, _)) = prev
-        && s == size && m == mtime {
-            return Ok(false);
-        }
-    let mtime_iso = chrono::DateTime::from_timestamp(mtime, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
+        && s == size
+        && m == mtime
+    {
+        return Ok(false);
+    }
+    let mtime_iso = chrono::DateTime::from_timestamp(mtime, 0)
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_default();
     let sess = parse::parse(tool, path, &mtime_iso)?;
     let tx = c.transaction()?;
     // keep hidden flag, tags, the user's title and Claude's title across re-index
     let mut keep: Option<(i64, String, Option<String>, Option<String>)> = None;
     if let Some((_, _, Some(old))) = prev {
         keep = tx
-            .query_row("SELECT hidden, tags, custom_title, ai_title FROM sessions WHERE id=?1", [old], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            .query_row(
+                "SELECT hidden, tags, custom_title, ai_title FROM sessions WHERE id=?1",
+                [old],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .ok();
         tx.execute("DELETE FROM messages WHERE session=?1", [old])?;
         tx.execute("DELETE FROM usage WHERE session=?1", [old])?;
@@ -247,15 +289,34 @@ fn index_file(c: &mut Connection, machine: &str, tool: Tool, path: &Path, baseli
     }
     // secret alarm: high-confidence secrets in the raw text (only a fingerprint is kept)
     {
-        let shown_title = keep.as_ref().and_then(|k| k.2.clone().or(k.3.clone())).unwrap_or_else(|| redact(&sess.title).0);
+        let shown_title = keep
+            .as_ref()
+            .and_then(|k| k.2.clone().or(k.3.clone()))
+            .unwrap_or_else(|| redact(&sess.title).0);
         let mut ins = tx.prepare(
             "INSERT OR IGNORE INTO alarms(tag, rule, prefix, len, uid, tool, machine, title, at, ack)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         )?;
         let now = chrono::Utc::now().timestamp();
-        for text in sess.msgs.iter().map(|m| m.text.as_str()).chain(sess.commands.iter().map(|c| c.cmd.as_str())) {
+        for text in sess
+            .msgs
+            .iter()
+            .map(|m| m.text.as_str())
+            .chain(sess.commands.iter().map(|c| c.cmd.as_str()))
+        {
             for h in crate::redact::alarming(text) {
-                let n = ins.execute(params![h.tag, h.rule, h.prefix, h.len as i64, sess.id, tool.name(), machine, shown_title, now, baseline as i64])?;
+                let n = ins.execute(params![
+                    h.tag,
+                    h.rule,
+                    h.prefix,
+                    h.len as i64,
+                    sess.id,
+                    tool.name(),
+                    machine,
+                    shown_title,
+                    now,
+                    baseline as i64
+                ])?;
                 if n > 0 && !baseline {
                     st.alarms += 1;
                 }
@@ -283,28 +344,50 @@ fn index_file(c: &mut Connection, machine: &str, tool: Tool, path: &Path, baseli
     )?;
     let sid = tx.last_insert_rowid();
     {
-        let epoch = |ts: &str| chrono::DateTime::parse_from_rfc3339(ts).map(|d| d.timestamp()).ok();
+        let epoch = |ts: &str| {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .map(|d| d.timestamp())
+                .ok()
+        };
         let mut ins = tx.prepare(
             "INSERT INTO usage(session, epoch, model, input, output, cache_write, cache_read) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         )?;
         for u in &sess.usage {
-            ins.execute(params![sid, epoch(&u.ts), u.model, u.input, u.output, u.cache_write, u.cache_read])?;
+            ins.execute(params![
+                sid,
+                epoch(&u.ts),
+                u.model,
+                u.input,
+                u.output,
+                u.cache_write,
+                u.cache_read
+            ])?;
         }
         let mut ins = tx.prepare(
             "INSERT INTO rate_limits(session, epoch, name, used_percent, window_minutes, resets_at, plan) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         )?;
         for l in &sess.limits {
-            ins.execute(params![sid, epoch(&l.ts), l.name, l.used_percent, l.window_minutes, l.resets_at, l.plan])?;
+            ins.execute(params![
+                sid,
+                epoch(&l.ts),
+                l.name,
+                l.used_percent,
+                l.window_minutes,
+                l.resets_at,
+                l.plan
+            ])?;
         }
-        let mut ins = tx.prepare("INSERT INTO commands(session, ts, cmd, ok) VALUES (?1,?2,?3,?4)")?;
+        let mut ins =
+            tx.prepare("INSERT INTO commands(session, ts, cmd, ok) VALUES (?1,?2,?3,?4)")?;
         for cm in &sess.commands {
             let (cmd, _) = redact(&cm.cmd);
             ins.execute(params![sid, cm.ts, cmd, cm.ok.map(|o| o as i64)])?;
         }
     }
     {
-        let mut ins =
-            tx.prepare("INSERT INTO messages(session, ord, role, kind, ts, text) VALUES (?1,?2,?3,?4,?5,?6)")?;
+        let mut ins = tx.prepare(
+            "INSERT INTO messages(session, ord, role, kind, ts, text) VALUES (?1,?2,?3,?4,?5,?6)",
+        )?;
         for (i, (m, t)) in msgs.iter().enumerate() {
             ins.execute(params![sid, i as i64, m.role, m.kind, m.ts, t])?;
         }
@@ -375,7 +458,13 @@ impl SessionRow {
     /// The chat as it lives now: at its latest move target, else where it was written.
     pub fn current(&self) -> SessionRow {
         match &self.moved {
-            Some((m, d)) => SessionRow { machine: m.clone(), project: d.clone(), folder_ok: None, resolved: None, ..self.clone() },
+            Some((m, d)) => SessionRow {
+                machine: m.clone(),
+                project: d.clone(),
+                folder_ok: None,
+                resolved: None,
+                ..self.clone()
+            },
             None => self.clone(),
         }
     }
@@ -383,7 +472,9 @@ impl SessionRow {
 
 /// Search words (a trailing * means prefix), without empty ones.
 fn words(q: &str) -> Vec<&str> {
-    q.split_whitespace().filter(|w| !w.trim_end_matches('*').is_empty()).collect()
+    q.split_whitespace()
+        .filter(|w| !w.trim_end_matches('*').is_empty())
+        .collect()
 }
 
 /// Where the words must appear.
@@ -432,14 +523,19 @@ pub struct Query {
 
 /// dd/mm/yyyy (or yyyy-mm-dd) -> yyyy-mm-dd
 pub fn parse_day(v: &str) -> Option<String> {
-    let d = chrono::NaiveDate::parse_from_str(v, "%d/%m/%Y").or_else(|_| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d")).ok()?;
+    let d = chrono::NaiveDate::parse_from_str(v, "%d/%m/%Y")
+        .or_else(|_| chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d"))
+        .ok()?;
     Some(d.format("%Y-%m-%d").to_string())
 }
 
 /// `t:` / `c:` (alone or glued to a word) set the scope for the whole search and win over
 /// `default` (the scope chosen with Ctrl-T); `m:desk` / `machine:desk` and `tool:codex` filter.
 pub fn parse_query(q: &str, default: Scope) -> Query {
-    let mut out = Query { scope: default, ..Default::default() };
+    let mut out = Query {
+        scope: default,
+        ..Default::default()
+    };
     for tok in q.split_whitespace() {
         let (k, v) = tok.split_once(':').unwrap_or(("", tok));
         match k.to_lowercase().as_str() {
@@ -483,7 +579,8 @@ pub fn sessions(c: &Connection, query: Option<&str>, f: Filter) -> Result<Vec<Se
 
 /// What makes two rows the same chat: tool + the chat's own id. Rows without one, and helper chats
 /// (subagents/forks carry their parent's session id), always stay apart.
-const KEY: &str = "CASE WHEN coalesce(s.uid,'')='' OR coalesce(s.helper,0)=1 THEN 'row:' || s.id ELSE s.uid END";
+const KEY: &str =
+    "CASE WHEN coalesce(s.uid,'')='' OR coalesce(s.helper,0)=1 THEN 'row:' || s.id ELSE s.uid END";
 
 /// The newest chat overall (the green ● goes there, also in search results).
 pub fn newest_id(c: &Connection) -> Option<i64> {
@@ -509,13 +606,19 @@ pub fn sessions_q(c: &Connection, q: &Query, f: Filter) -> Result<Vec<SessionRow
         cond.push_str(" AND coalesce(s.helper,0)=0");
     }
     if let Some(m) = &q.machine {
-        cond.push_str(&format!(" AND lower(s.machine)={}", arg(&mut args, m.clone())));
+        cond.push_str(&format!(
+            " AND lower(s.machine)={}",
+            arg(&mut args, m.clone())
+        ));
     }
     if let Some(t) = &q.tool {
         cond.push_str(&format!(" AND lower(s.tool)={}", arg(&mut args, t.clone())));
     }
     if let Some(l) = &q.label {
-        cond.push_str(&format!(" AND (' ' || coalesce(s.tags,'') || ' ') LIKE '% ' || {} || ' %'", arg(&mut args, l.clone())));
+        cond.push_str(&format!(
+            " AND (' ' || coalesce(s.tags,'') || ' ') LIKE '% ' || {} || ' %'",
+            arg(&mut args, l.clone())
+        ));
     }
     if let Some(d) = &q.day {
         let p = arg(&mut args, d.clone());
@@ -549,13 +652,18 @@ pub fn sessions_q(c: &Connection, q: &Query, f: Filter) -> Result<Vec<SessionRow
             resolved: r.get(11)?,
             helper: r.get::<_, Option<i64>>(12)?.unwrap_or(0) != 0,
             tokens: r.get::<_, Option<i64>>(13)?.unwrap_or(0),
-            moved: r
-                .get::<_, Option<String>>(14)?
-                .and_then(|m| m.split_once('\t').map(|(a, b)| (a.to_string(), b.to_string()))),
+            moved: r.get::<_, Option<String>>(14)?.and_then(|m| {
+                m.split_once('\t')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            }),
             origin: r.get::<_, Option<String>>(15)?.filter(|o| !o.is_empty()),
             started: r.get::<_, Option<String>>(16)?.unwrap_or_default(),
-            pinned: r.get::<_, Option<String>>(17)?.is_some_and(|t| has_tag(&t, PIN)),
-            scrubbed: r.get::<_, Option<String>>(17)?.is_some_and(|t| has_tag(&t, SCRUBBED)),
+            pinned: r
+                .get::<_, Option<String>>(17)?
+                .is_some_and(|t| has_tag(&t, PIN)),
+            scrubbed: r
+                .get::<_, Option<String>>(17)?
+                .is_some_and(|t| has_tag(&t, SCRUBBED)),
             labels: labels_in(&r.get::<_, Option<String>>(17)?.unwrap_or_default()),
             // column 18: the text of the first matching message (turned into a snippet below)
             snippet: r.get(18)?,
@@ -568,13 +676,18 @@ pub fn sessions_q(c: &Connection, q: &Query, f: Filter) -> Result<Vec<SessionRow
            AND coalesce(o.helper,0)=0 AND coalesce(s.helper,0)=0
            ORDER BY o.started LIMIT 1),
         s.started, s.tags";
-    const FROM: &str = "sessions s LEFT JOIN folder_status fs ON fs.machine=s.machine AND fs.path=s.project";
+    const FROM: &str =
+        "sessions s LEFT JOIN folder_status fs ON fs.machine=s.machine AND fs.path=s.project";
     let ws: Vec<&str> = q.words.iter().map(String::as_str).collect();
     let run = |sql: &str, args: &[String]| -> Result<Vec<SessionRow>> {
-        Ok(c.prepare(sql)?.query_map(rusqlite::params_from_iter(args.iter()), row)?.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(c.prepare(sql)?
+            .query_map(rusqlite::params_from_iter(args.iter()), row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     };
     if ws.is_empty() {
-        let sql = format!("SELECT {COLS}, NULL FROM {FROM} WHERE s.n_msgs > 0 {cond} ORDER BY s.ended DESC");
+        let sql = format!(
+            "SELECT {COLS}, NULL FROM {FROM} WHERE s.n_msgs > 0 {cond} ORDER BY s.ended DESC"
+        );
         return run(&sql, &args);
     }
     // one LIKE pattern per word against "custom title + Claude's title + auto title"
@@ -591,7 +704,11 @@ pub fn sessions_q(c: &Connection, q: &Query, f: Filter) -> Result<Vec<SessionRow
         format!("SELECT {COLS}, NULL FROM {FROM} WHERE ({like}) {cond} ORDER BY s.ended DESC")
     } else {
         let fts = arg(&mut args, fts_query(&ws.join(" ")));
-        let hit = if q.scope == Scope::Chat { "h.mid IS NOT NULL".to_string() } else { format!("(h.mid IS NOT NULL OR ({like}))") };
+        let hit = if q.scope == Scope::Chat {
+            "h.mid IS NOT NULL".to_string()
+        } else {
+            format!("(h.mid IS NOT NULL OR ({like}))")
+        };
         // hits are counted per chat (tool + id), so a hit in any copy of a chat finds its newest copy
         format!(
             "WITH hits AS (SELECT hs.tool, {hk} AS k, min(m.id) AS mid FROM messages_fts f JOIN messages m ON m.id=f.rowid
@@ -618,7 +735,10 @@ pub fn snippet(text: &str, ws: &[&str]) -> String {
     const BEFORE: usize = 5;
     const WORDS: usize = 14;
     let toks: Vec<&str> = text.split_whitespace().collect();
-    let lw: Vec<String> = ws.iter().map(|w| w.trim_end_matches('*').to_lowercase()).collect();
+    let lw: Vec<String> = ws
+        .iter()
+        .map(|w| w.trim_end_matches('*').to_lowercase())
+        .collect();
     let hit = toks.iter().position(|t| {
         let t = t.to_lowercase();
         lw.iter().any(|w| t.contains(w.as_str()))
@@ -630,7 +750,11 @@ pub fn snippet(text: &str, ws: &[&str]) -> String {
         s = s.chars().take(200).collect();
     }
     let s = mark(&s, ws);
-    format!("{}{s}{}", if start > 0 { "…" } else { "" }, if end < toks.len() { "…" } else { "" })
+    format!(
+        "{}{s}{}",
+        if start > 0 { "…" } else { "" },
+        if end < toks.len() { "…" } else { "" }
+    )
 }
 
 /// Wrap every case-insensitive occurrence of the words in \x01 … \x02.
@@ -698,26 +822,42 @@ pub fn set_pinned(c: &Connection, session: i64, pin: bool) -> Result<()> {
 /// Add or remove one tag of a chat.
 pub fn set_tag(c: &Connection, session: i64, tag: &str, on: bool) -> Result<()> {
     let tags: String = c
-        .query_row("SELECT coalesce(tags,'') FROM sessions WHERE id=?1", [session], |r| r.get(0))
+        .query_row(
+            "SELECT coalesce(tags,'') FROM sessions WHERE id=?1",
+            [session],
+            |r| r.get(0),
+        )
         .unwrap_or_default();
     let mut t: Vec<&str> = tags.split_whitespace().filter(|t| *t != tag).collect();
     if on {
         t.push(tag);
     }
-    c.execute("UPDATE sessions SET tags=?2 WHERE id=?1", params![session, t.join(" ")])?;
+    c.execute(
+        "UPDATE sessions SET tags=?2 WHERE id=?1",
+        params![session, t.join(" ")],
+    )?;
     Ok(())
 }
 
 /// A label as stored: lower case letters, digits, - and _ (a leading # is dropped). Not "pin" or
 /// "scrubbed", which sb uses itself.
 pub fn clean_label(s: &str) -> Option<String> {
-    let l: String = s.trim().trim_start_matches('#').to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    let l: String = s
+        .trim()
+        .trim_start_matches('#')
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
     (!l.is_empty() && l != PIN && l != SCRUBBED).then_some(l)
 }
 
 /// The user's labels among a chat's tags.
 pub fn labels_in(tags: &str) -> Vec<String> {
-    tags.split_whitespace().filter(|t| *t != PIN && *t != SCRUBBED).map(String::from).collect()
+    tags.split_whitespace()
+        .filter(|t| *t != PIN && *t != SCRUBBED)
+        .map(String::from)
+        .collect()
 }
 
 /// Set a chat's labels (every copy of it: same tool and id), keeping pin and scrubbed.
@@ -729,9 +869,16 @@ pub fn set_labels(c: &Connection, tool: &str, uid: &str, labels: &[String]) -> R
         .query_map([tool, uid], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, tags) in rows {
-        let mut t: Vec<String> = tags.split_whitespace().filter(|t| *t == PIN || *t == SCRUBBED).map(String::from).collect();
+        let mut t: Vec<String> = tags
+            .split_whitespace()
+            .filter(|t| *t == PIN || *t == SCRUBBED)
+            .map(String::from)
+            .collect();
         t.extend(want.iter().cloned());
-        c.execute("UPDATE sessions SET tags=?2 WHERE id=?1", params![id, t.join(" ")])?;
+        c.execute(
+            "UPDATE sessions SET tags=?2 WHERE id=?1",
+            params![id, t.join(" ")],
+        )?;
     }
     Ok(())
 }
@@ -751,8 +898,12 @@ pub fn all_labels(c: &Connection) -> Vec<String> {
 
 /// Ids of the chats that ever raised a secret alarm (the red ! in the list, until scrubbed).
 pub fn alarm_uids(c: &Connection) -> std::collections::HashSet<String> {
-    let Ok(mut st) = c.prepare("SELECT DISTINCT uid FROM alarms WHERE uid<>''") else { return Default::default() };
-    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    let Ok(mut st) = c.prepare("SELECT DISTINCT uid FROM alarms WHERE uid<>''") else {
+        return Default::default();
+    };
+    st.query_map([], |r| r.get::<_, String>(0))
+        .map(|it| it.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
 }
 
 /// Chats with a secret alarm that are not marked scrubbed yet (the red ! in the list).
@@ -760,28 +911,50 @@ pub fn unscrubbed_alarm_uids(c: &Connection) -> Vec<String> {
     let sql = "SELECT DISTINCT a.uid FROM alarms a WHERE a.uid<>'' AND NOT EXISTS
                  (SELECT 1 FROM sessions s WHERE s.uid=a.uid AND (' ' || coalesce(s.tags,'') || ' ') LIKE '% scrubbed %')
                ORDER BY a.uid";
-    let Ok(mut st) = c.prepare(sql) else { return Vec::new() };
-    st.query_map([], |r| r.get::<_, String>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    let Ok(mut st) = c.prepare(sql) else {
+        return Vec::new();
+    };
+    st.query_map([], |r| r.get::<_, String>(0))
+        .map(|it| it.filter_map(|x| x.ok()).collect())
+        .unwrap_or_default()
 }
 
 /// For the preview pane: the first `first` and the last `last` text messages of a chat
 /// (no tool calls, results or thinking), in order, and how many text messages it has.
-pub fn preview_messages(c: &Connection, session: i64, first: usize, last: usize) -> Result<(Vec<MsgRow>, usize)> {
+pub fn preview_messages(
+    c: &Connection,
+    session: i64,
+    first: usize,
+    last: usize,
+) -> Result<(Vec<MsgRow>, usize)> {
     const TEXT: &str = "session=?1 AND kind NOT IN ('tool_call','tool_result','thinking')";
-    let n: usize = c.query_row(&format!("SELECT count(*) FROM messages WHERE {TEXT}"), [session], |r| r.get::<_, i64>(0))? as usize;
+    let n: usize = c.query_row(
+        &format!("SELECT count(*) FROM messages WHERE {TEXT}"),
+        [session],
+        |r| r.get::<_, i64>(0),
+    )? as usize;
     let get = |sql: String| -> Result<Vec<MsgRow>> {
         let mut st = c.prepare(&sql)?;
         let rows = st
             .query_map([session], |r| {
-                Ok(MsgRow { role: r.get(0)?, kind: r.get(1)?, ts: r.get::<_, Option<String>>(2)?.unwrap_or_default(), text: r.get(3)? })
+                Ok(MsgRow {
+                    role: r.get(0)?,
+                    kind: r.get(1)?,
+                    ts: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    text: r.get(3)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     };
-    let mut out = get(format!("SELECT role, kind, ts, text FROM messages WHERE {TEXT} ORDER BY ord LIMIT {first}"))?;
+    let mut out = get(format!(
+        "SELECT role, kind, ts, text FROM messages WHERE {TEXT} ORDER BY ord LIMIT {first}"
+    ))?;
     if n > first {
         let tail = last.min(n - first);
-        let mut end = get(format!("SELECT role, kind, ts, text FROM messages WHERE {TEXT} ORDER BY ord DESC LIMIT {tail}"))?;
+        let mut end = get(format!(
+            "SELECT role, kind, ts, text FROM messages WHERE {TEXT} ORDER BY ord DESC LIMIT {tail}"
+        ))?;
         end.reverse();
         out.extend(end);
     }
@@ -789,7 +962,8 @@ pub fn preview_messages(c: &Connection, session: i64, first: usize, last: usize)
 }
 
 pub fn messages(c: &Connection, session: i64) -> Result<Vec<MsgRow>> {
-    let mut st = c.prepare("SELECT role, kind, ts, text FROM messages WHERE session=?1 ORDER BY ord")?;
+    let mut st =
+        c.prepare("SELECT role, kind, ts, text FROM messages WHERE session=?1 ORDER BY ord")?;
     let rows = st
         .query_map([session], |r| {
             Ok(MsgRow {
@@ -806,18 +980,27 @@ pub fn messages(c: &Connection, session: i64) -> Result<Vec<MsgRow>> {
 /// Set the user's title; None or empty goes back to the automatic one.
 pub fn set_custom_title(c: &Connection, session: i64, title: Option<&str>) -> Result<()> {
     let t = title.map(str::trim).filter(|t| !t.is_empty());
-    c.execute("UPDATE sessions SET custom_title=?2 WHERE id=?1", params![session, t])?;
+    c.execute(
+        "UPDATE sessions SET custom_title=?2 WHERE id=?1",
+        params![session, t],
+    )?;
     Ok(())
 }
 
 /// Store Claude's title for a session.
 pub fn set_ai_title(c: &Connection, session: i64, title: &str) -> Result<()> {
-    c.execute("UPDATE sessions SET ai_title=?2 WHERE id=?1", params![session, title])?;
+    c.execute(
+        "UPDATE sessions SET ai_title=?2 WHERE id=?1",
+        params![session, title],
+    )?;
     Ok(())
 }
 
 pub fn set_hidden(c: &Connection, session: i64, hidden: bool) -> Result<()> {
-    c.execute("UPDATE sessions SET hidden=?2 WHERE id=?1", params![session, hidden as i64])?;
+    c.execute(
+        "UPDATE sessions SET hidden=?2 WHERE id=?1",
+        params![session, hidden as i64],
+    )?;
     Ok(())
 }
 
@@ -857,22 +1040,38 @@ mod tests {
     #[test]
     fn commands_scope() {
         let q = parse_query("cmd:wd-sync m:desk", Scope::All);
-        assert_eq!((q.scope, q.words.clone(), q.machine.as_deref()), (Scope::Commands, vec!["wd-sync".to_string()], Some("desk")));
+        assert_eq!(
+            (q.scope, q.words.clone(), q.machine.as_deref()),
+            (Scope::Commands, vec!["wd-sync".to_string()], Some("desk"))
+        );
         let mut s = Scope::All;
         let mut seen = vec![];
         for _ in 0..4 {
             s = s.next();
             seen.push(s);
         }
-        assert_eq!(seen, vec![Scope::Title, Scope::Chat, Scope::Commands, Scope::All]);
+        assert_eq!(
+            seen,
+            vec![Scope::Title, Scope::Chat, Scope::Commands, Scope::All]
+        );
     }
 
     #[test]
     fn search_matches_titles_and_text() {
         let dir = std::env::temp_dir().join(format!("sb-test-{}", std::process::id()));
         let c = open(&dir.join("t.db")).unwrap();
-        let a = add(&c, "Backup the NAS", "rsync all the things", "2026-01-02T00:00:00Z");
-        let b = add(&c, "Fix the monitor", "the nas is slow", "2026-01-01T00:00:00Z");
+        let a = add(
+            &c,
+            "Backup the NAS",
+            "rsync all the things",
+            "2026-01-02T00:00:00Z",
+        );
+        let b = add(
+            &c,
+            "Fix the monitor",
+            "the nas is slow",
+            "2026-01-01T00:00:00Z",
+        );
         let _ = add(&c, "Other", "nothing here", "2026-01-03T00:00:00Z");
         // "backup": title only; "nas": title of a + text of b
         let r = sessions(&c, Some("backup"), Filter::default()).unwrap();
@@ -885,22 +1084,39 @@ mod tests {
         let r = sessions(&c, Some("dell"), Filter::default()).unwrap();
         assert_eq!((r.len(), r[0].display_title()), (1, "Dell screen"));
         set_custom_title(&c, b, Some("  ")).unwrap();
-        assert!(sessions(&c, Some("dell"), Filter::default()).unwrap().is_empty());
+        assert!(
+            sessions(&c, Some("dell"), Filter::default())
+                .unwrap()
+                .is_empty()
+        );
         // LIKE wildcards are literal
-        assert!(sessions(&c, Some("%"), Filter::default()).unwrap().is_empty());
+        assert!(
+            sessions(&c, Some("%"), Filter::default())
+                .unwrap()
+                .is_empty()
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn query_prefixes_and_filters() {
         let l = parse_query("label:#HomeLab backup", Scope::All);
-        assert_eq!((l.label.as_deref(), l.words.clone()), (Some("homelab"), vec!["backup".to_string()]));
+        assert_eq!(
+            (l.label.as_deref(), l.words.clone()),
+            (Some("homelab"), vec!["backup".to_string()])
+        );
         assert_eq!(clean_label("pin"), None);
-        assert_eq!(labels_in("pin homelab scrubbed boox"), vec!["homelab", "boox"]);
+        assert_eq!(
+            labels_in("pin homelab scrubbed boox"),
+            vec!["homelab", "boox"]
+        );
         let q = parse_query("t:backup nas m:DESK tool:codex", Scope::All);
         assert_eq!(q.scope, Scope::Title);
         assert_eq!(q.words, ["backup", "nas"]);
-        assert_eq!((q.machine.as_deref(), q.tool.as_deref()), (Some("desk"), Some("codex")));
+        assert_eq!(
+            (q.machine.as_deref(), q.tool.as_deref()),
+            (Some("desk"), Some("codex"))
+        );
         assert_eq!(parse_query("c: x", Scope::Title).scope, Scope::Chat);
         assert_eq!(parse_query("x", Scope::Chat).scope, Scope::Chat);
         // a lone "t:" only sets the scope; unknown prefixes stay words (e.g. a URL)
@@ -911,10 +1127,30 @@ mod tests {
     fn scoped_search_filters_and_moves() {
         let dir = std::env::temp_dir().join(format!("sb-test-s-{}", std::process::id()));
         let c = open(&dir.join("t.db")).unwrap();
-        let a = add(&c, "Backup the NAS", "rsync all the things", "2026-01-02T00:00:00Z");
-        let b = add(&c, "Fix the monitor", "the backup of nas is slow", "2026-01-01T00:00:00Z");
-        c.execute("UPDATE sessions SET machine='desk', tool='codex' WHERE id=?1", [b]).unwrap();
-        let ids = |q: &str| sessions(&c, Some(q), Filter::default()).unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
+        let a = add(
+            &c,
+            "Backup the NAS",
+            "rsync all the things",
+            "2026-01-02T00:00:00Z",
+        );
+        let b = add(
+            &c,
+            "Fix the monitor",
+            "the backup of nas is slow",
+            "2026-01-01T00:00:00Z",
+        );
+        c.execute(
+            "UPDATE sessions SET machine='desk', tool='codex' WHERE id=?1",
+            [b],
+        )
+        .unwrap();
+        let ids = |q: &str| {
+            sessions(&c, Some(q), Filter::default())
+                .unwrap()
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids("backup"), vec![a, b]);
         assert_eq!(ids("t:backup"), vec![a]);
         assert_eq!(ids("c:backup"), vec![b]);
@@ -925,9 +1161,14 @@ mod tests {
         record_move(&c, "Fix the monitor", "codex", "desk", "box", "/old").unwrap();
         c.execute("UPDATE moves SET at=at-10", []).unwrap();
         record_move(&c, "Fix the monitor", "codex", "desk", "laptop", "/Users/x").unwrap();
-        let r = sessions(&c, Some("m:desk"), Filter::default()).unwrap().remove(0);
+        let r = sessions(&c, Some("m:desk"), Filter::default())
+            .unwrap()
+            .remove(0);
         assert_eq!(r.moved, Some(("laptop".into(), "/Users/x".into())));
-        assert_eq!((r.current().machine.as_str(), r.current().project.as_str()), ("laptop", "/Users/x"));
+        assert_eq!(
+            (r.current().machine.as_str(), r.current().project.as_str()),
+            ("laptop", "/Users/x")
+        );
         // meta / replica role
         assert!(!is_replica(&c));
         set_meta(&c, "role", "replica").unwrap();
@@ -941,8 +1182,17 @@ mod tests {
         let c = open(&dir.join("t.db")).unwrap();
         // the same chat synced from two machines: the newest copy is shown, with where it came from
         let a = add(&c, "Backup plan", "rsync over ssh", "2026-01-01T10:00:00Z");
-        let b = add(&c, "Backup plan", "rsync over ssh, continued", "2026-01-03T10:00:00Z");
-        c.execute("UPDATE sessions SET machine='laptop', started='2026-01-01T09:00:00Z' WHERE id=?1", [b]).unwrap();
+        let b = add(
+            &c,
+            "Backup plan",
+            "rsync over ssh, continued",
+            "2026-01-03T10:00:00Z",
+        );
+        c.execute(
+            "UPDATE sessions SET machine='laptop', started='2026-01-01T09:00:00Z' WHERE id=?1",
+            [b],
+        )
+        .unwrap();
         let other = add(&c, "Monitor", "backup cable", "2026-01-02T10:00:00Z");
         let all = sessions(&c, None, Filter::default()).unwrap();
         assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), vec![b, other]);
@@ -956,18 +1206,38 @@ mod tests {
         let r = sessions_q(&c, &q, Filter::default()).unwrap();
         assert_eq!(r.iter().map(|r| r.id).collect::<Vec<_>>(), vec![b]);
         assert_eq!(r[0].snippet, None);
-        assert_eq!(sessions(&c, Some("backup"), Filter::default()).unwrap().len(), 2);
+        assert_eq!(
+            sessions(&c, Some("backup"), Filter::default())
+                .unwrap()
+                .len(),
+            2
+        );
         // day filter (local day of a message)
-        let day = crate::when::day("2026-01-02T10:00:00Z").unwrap().format("%d/%m/%Y").to_string();
+        let day = crate::when::day("2026-01-02T10:00:00Z")
+            .unwrap()
+            .format("%d/%m/%Y")
+            .to_string();
         let r = sessions(&c, Some(&format!("day:{day}")), Filter::default()).unwrap();
         assert_eq!(r.iter().map(|r| r.id).collect::<Vec<_>>(), vec![other]);
         assert_eq!(newest_id(&c), Some(b));
         // a fork carries its parent's id but stays a separate (helper) chat
         let f = add(&c, "Backup plan", "fork work", "2026-01-09T10:00:00Z");
-        c.execute("UPDATE sessions SET helper=1 WHERE id=?1", [f]).unwrap();
+        c.execute("UPDATE sessions SET helper=1 WHERE id=?1", [f])
+            .unwrap();
         assert_eq!(sessions(&c, None, Filter::default()).unwrap()[0].id, b);
-        let with = sessions(&c, None, Filter { helpers: true, ..Default::default() }).unwrap();
-        assert_eq!(with.iter().map(|r| r.id).collect::<Vec<_>>(), vec![f, b, other]);
+        let with = sessions(
+            &c,
+            None,
+            Filter {
+                helpers: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            with.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![f, b, other]
+        );
         let _ = a;
         std::fs::remove_dir_all(dir).ok();
     }
@@ -978,12 +1248,28 @@ mod tests {
         let c = open(&dir.join("t.db")).unwrap();
         let a = add(&c, "Normal", "the backup ran", "2026-01-02T00:00:00Z");
         let b = add(&c, "Fork", "backup worker", "2026-01-01T00:00:00Z");
-        c.execute("UPDATE sessions SET helper=1 WHERE id=?1", [b]).unwrap();
-        let ids = |f| sessions(&c, Some("backup"), f).unwrap().iter().map(|r| r.id).collect::<Vec<_>>();
+        c.execute("UPDATE sessions SET helper=1 WHERE id=?1", [b])
+            .unwrap();
+        let ids = |f| {
+            sessions(&c, Some("backup"), f)
+                .unwrap()
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(Filter::default()), vec![a]);
-        assert_eq!(ids(Filter { helpers: true, ..Default::default() }), vec![a, b]);
+        assert_eq!(
+            ids(Filter {
+                helpers: true,
+                ..Default::default()
+            }),
+            vec![a, b]
+        );
         assert_eq!(sessions(&c, None, Filter::default()).unwrap().len(), 1);
-        let s = snippet("one two three four five six seven eight Backup nine ten", &["backup"]);
+        let s = snippet(
+            "one two three four five six seven eight Backup nine ten",
+            &["backup"],
+        );
         assert_eq!(s, "…four five six seven eight \u{1}Backup\u{2} nine ten");
         std::fs::remove_dir_all(dir).ok();
     }

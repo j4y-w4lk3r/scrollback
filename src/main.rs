@@ -12,6 +12,7 @@ mod help;
 mod machines;
 mod out;
 mod parse;
+mod pii;
 mod redact;
 mod resume;
 mod scrub;
@@ -26,7 +27,7 @@ mod update;
 mod when;
 mod xdg;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -266,8 +267,22 @@ enum Cmd {
     /// Mask the secrets in chat N's own files on this machine (in place, same size, no backup kept)
     Scrub {
         /// The chat number from the list, or its id
-        #[arg(required_unless_present = "all")]
+        #[arg(required_unless_present_any = ["all", "pii"])]
         chat: Option<String>,
+        /// Personal data instead of secrets (emails, phone numbers, public IPs, IBANs), in every
+        /// chat file of the machine; files changed in the last --min-age minutes are left alone
+        #[arg(long, conflicts_with_all = ["chat", "all"])]
+        pii: bool,
+        /// With --pii: leave files changed in the last N minutes alone
+        #[arg(long, default_value_t = 120)]
+        min_age: u64,
+        /// With --pii: do not ask before masking
+        #[arg(long)]
+        yes: bool,
+        /// With --pii: show the most common contexts of each kind on this machine (digits as #,
+        /// the value as [email] etc.), to check what would be masked; changes nothing
+        #[arg(long)]
+        explain: bool,
         /// Every chat that still holds a secret (the red ! in the list): count all, ask once
         #[arg(long, conflicts_with_all = ["chat", "porcelain"])]
         all: bool,
@@ -303,7 +318,10 @@ fn expand(p: &str) -> PathBuf {
 
 fn listed(c: &rusqlite::Connection, tool: Option<&str>) -> Result<Vec<db::SessionRow>> {
     let rows = db::sessions(c, None, db::Filter::default())?;
-    Ok(rows.into_iter().filter(|r| tool.is_none_or(|t| r.tool == t)).collect())
+    Ok(rows
+        .into_iter()
+        .filter(|r| tool.is_none_or(|t| r.tool == t))
+        .collect())
 }
 
 fn pick(rows: Vec<db::SessionRow>, n: usize) -> Result<db::SessionRow> {
@@ -314,7 +332,11 @@ fn pick(rows: Vec<db::SessionRow>, n: usize) -> Result<db::SessionRow> {
 }
 
 fn print_row(i: usize, r: &db::SessionRow) {
-    let mut moved = r.moved.as_ref().map(|(m, d)| format!("  → {m}:{d}")).unwrap_or_default();
+    let mut moved = r
+        .moved
+        .as_ref()
+        .map(|(m, d)| format!("  → {m}:{d}"))
+        .unwrap_or_default();
     if let Some(o) = &r.origin {
         moved.push_str(&format!("  (moved {o} → {})", r.machine));
     }
@@ -348,7 +370,13 @@ fn resume(r: &db::SessionRow, print_only: bool, n: Option<usize>) -> Result<()> 
             r.machine
         );
     }
-    eprintln!("resuming \"{}\" ({} on {}):\n  {}", r.display_title(), r.tool, r.machine, p.display());
+    eprintln!(
+        "resuming \"{}\" ({} on {}):\n  {}",
+        r.display_title(),
+        r.tool,
+        r.machine,
+        p.display()
+    );
     let st = p.run()?;
     if st.code() == Some(255) && r.machine != here {
         eprintln!(
@@ -374,7 +402,13 @@ fn confirm(question: &str) -> bool {
 }
 
 /// The chat's folder is gone or its machine is offline: copy it here under ~/sb-resumed/… and resume.
-fn auto_continue(c: &rusqlite::Connection, r: &db::SessionRow, why: &str, yes: bool, print: bool) -> Result<()> {
+fn auto_continue(
+    c: &rusqlite::Connection,
+    r: &db::SessionRow,
+    why: &str,
+    yes: bool,
+    print: bool,
+) -> Result<()> {
     let dir = carry::resumed_folder(r);
     let here = resume::this_machine();
     if print {
@@ -382,8 +416,15 @@ fn auto_continue(c: &rusqlite::Connection, r: &db::SessionRow, why: &str, yes: b
         println!("{}", carry::describe_move(r, &here, Some(&dir))?);
         return Ok(());
     }
-    if !yes && !confirm(&format!("\"{}\": {why}. Continue it here ({here}) in {dir}?", r.display_title())) {
-        bail!("not continued (add --yes to skip the question, or use sb move N --to MACHINE --dir FOLDER)");
+    if !yes
+        && !confirm(&format!(
+            "\"{}\": {why}. Continue it here ({here}) in {dir}?",
+            r.display_title()
+        ))
+    {
+        bail!(
+            "not continued (add --yes to skip the question, or use sb move N --to MACHINE --dir FOLDER)"
+        );
     }
     let m = carry::auto_continue(c, r)?;
     eprintln!("\"{}\": {}", r.display_title(), m.note);
@@ -391,13 +432,36 @@ fn auto_continue(c: &rusqlite::Connection, r: &db::SessionRow, why: &str, yes: b
 }
 
 /// Copy a chat to `to` (and resume it there when `then_resume`).
-fn continue_on(c: &rusqlite::Connection, r: &db::SessionRow, to: &str, dir: Option<&str>, print: bool, then_resume: bool) -> Result<()> {
+fn continue_on(
+    c: &rusqlite::Connection,
+    r: &db::SessionRow,
+    to: &str,
+    dir: Option<&str>,
+    print: bool,
+    then_resume: bool,
+) -> Result<()> {
     if print {
         println!("{}", carry::describe_move(r, to, dir)?);
         let mut there = r.clone();
-        there.moved = Some((to.to_string(), dir.unwrap_or(if r.project.is_empty() { "~" } else { &r.project }).to_string()));
+        there.moved = Some((
+            to.to_string(),
+            dir.unwrap_or(if r.project.is_empty() {
+                "~"
+            } else {
+                &r.project
+            })
+            .to_string(),
+        ));
         if then_resume {
-            println!("then: {}", resume::plan(&there.current(), &resume::this_machine(), &resume::hosts_file()).display());
+            println!(
+                "then: {}",
+                resume::plan(
+                    &there.current(),
+                    &resume::this_machine(),
+                    &resume::hosts_file()
+                )
+                .display()
+            );
         }
         return Ok(());
     }
@@ -457,11 +521,27 @@ pub fn set_pinned(c: &rusqlite::Connection, r: &db::SessionRow, pin: bool) -> Re
 fn mark_scrubbed(c: &rusqlite::Connection, uid: &str) {
     let rows: Vec<(i64, String, String)> = c
         .prepare("SELECT id, machine, tool FROM sessions WHERE uid=?1")
-        .and_then(|mut st| st.query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+        .and_then(|mut st| {
+            st.query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
         .unwrap_or_default();
     for (id, machine, tool) in rows {
         if db::is_replica(c) {
-            if let Err(e) = carry::forward(c, &["apply", "--machine", &machine, "--tool", &tool, "--uid", uid, "--scrubbed", "true"]) {
+            if let Err(e) = carry::forward(
+                c,
+                &[
+                    "apply",
+                    "--machine",
+                    &machine,
+                    "--tool",
+                    &tool,
+                    "--uid",
+                    uid,
+                    "--scrubbed",
+                    "true",
+                ],
+            ) {
                 eprintln!("could not tell the primary that it is scrubbed: {e:#}");
             }
         }
@@ -476,30 +556,55 @@ fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
     use std::io::Write;
     let uids = db::unscrubbed_alarm_uids(c);
     if uids.is_empty() {
-        println!("\n {}\n", ok("✓ every chat with a secret is scrubbed: nothing to do"));
+        println!(
+            "\n {}\n",
+            ok("✓ every chat with a secret is scrubbed: nothing to do")
+        );
         return Ok(());
     }
     let list = listed(c, None).unwrap_or_default();
     let name = |uid: &str| -> (String, String) {
         match list.iter().position(|r| r.uid == uid) {
-            Some(i) => (format!("{}", i + 1), list[i].display_title().chars().take(40).collect()),
+            Some(i) => (
+                format!("{}", i + 1),
+                list[i].display_title().chars().take(40).collect(),
+            ),
             None => ("–".into(), uid.get(..8).unwrap_or(uid).to_string()),
         }
     };
-    println!("\n Scrub all · {} chat{} still hold a secret", uids.len(), if uids.len() == 1 { "" } else { "s" });
+    println!(
+        "\n Scrub all · {} chat{} still hold a secret",
+        uids.len(),
+        if uids.len() == 1 { "" } else { "s" }
+    );
     println!(" counting on every machine…\n");
     let mut found = Vec::new();
     for uid in &uids {
         found.push((uid.clone(), scrub::collect(c, uid, true, true)?));
     }
-    let row = |n: &str, t: &str, k: &str, rest: &str| println!("   {n:>4}  {t:<40}  {k:>7}  {rest}");
-    println!("   {}", dim(&format!("{:>4}  {:<40}  {:>7}  {}", "#", "chat", "secrets", "on")));
+    let row =
+        |n: &str, t: &str, k: &str, rest: &str| println!("   {n:>4}  {t:<40}  {k:>7}  {rest}");
+    println!(
+        "   {}",
+        dim(&format!(
+            "{:>4}  {:<40}  {:>7}  {}",
+            "#", "chat", "secrets", "on"
+        ))
+    );
     let (mut total, mut to_mask, mut marked) = (0usize, Vec::new(), 0usize);
     for (uid, reps) in &found {
         let (n, t) = name(uid);
         let k: usize = reps.iter().map(scrub::Report::secrets).sum();
-        let mut on: Vec<String> = reps.iter().filter(|r| r.secrets() > 0).map(|r| r.machine.clone()).collect();
-        let failed: Vec<&str> = reps.iter().filter(|r| matches!(r.state, scrub::State::Failed(_))).map(|r| r.machine.as_str()).collect();
+        let mut on: Vec<String> = reps
+            .iter()
+            .filter(|r| r.secrets() > 0)
+            .map(|r| r.machine.clone())
+            .collect();
+        let failed: Vec<&str> = reps
+            .iter()
+            .filter(|r| matches!(r.state, scrub::State::Failed(_)))
+            .map(|r| r.machine.as_str())
+            .collect();
         if !failed.is_empty() {
             on.push(bad(&format!("✗ not asked: {}", failed.join(" "))));
         }
@@ -509,16 +614,38 @@ fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
                 mark_scrubbed(c, uid);
                 marked += 1;
             }
-            row(&n, &t, "0", &paint(if dry { "clean everywhere: would be marked scrubbed" } else { "clean everywhere: marked scrubbed" }, crossterm::style::Color::Green, false));
+            row(
+                &n,
+                &t,
+                "0",
+                &paint(
+                    if dry {
+                        "clean everywhere: would be marked scrubbed"
+                    } else {
+                        "clean everywhere: marked scrubbed"
+                    },
+                    crossterm::style::Color::Green,
+                    false,
+                ),
+            );
             continue;
         }
         total += k;
-        row(&n, &t, &paint(&format!("{k:>7}"), crossterm::style::Color::Yellow, true), &on.join(" "));
+        row(
+            &n,
+            &t,
+            &paint(&format!("{k:>7}"), crossterm::style::Color::Yellow, true),
+            &on.join(" "),
+        );
         if files {
             for r in reps {
                 if let scrub::State::Done { files: fs, .. } = &r.state {
                     for (p, x) in fs {
-                        println!("   {:>4}  {}", "", dim(&format!("{x} in {}:{p}", r.machine)));
+                        println!(
+                            "   {:>4}  {}",
+                            "",
+                            dim(&format!("{x} in {}:{p}", r.machine))
+                        );
                     }
                 }
             }
@@ -528,16 +655,30 @@ fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
         }
     }
     println!("   {}", dim(&"─".repeat(64)));
-    println!("   {:>4}  {:<40}  {}", "", "total", paint(&format!("{total:>7}"), crossterm::style::Color::Reset, true));
+    println!(
+        "   {:>4}  {:<40}  {}",
+        "",
+        "total",
+        paint(&format!("{total:>7}"), crossterm::style::Color::Reset, true)
+    );
     if dry {
         println!("\n(dry run: nothing changed)");
         return Ok(());
     }
     if to_mask.is_empty() {
-        println!("\n {}", ok(&format!("nothing to mask; {marked} chat(s) marked scrubbed")));
+        println!(
+            "\n {}",
+            ok(&format!(
+                "nothing to mask; {marked} chat(s) marked scrubbed"
+            ))
+        );
         return Ok(());
     }
-    print!("\n mask these {total} secrets in {} chat{}? no backup is kept · y / n: ", to_mask.len(), if to_mask.len() == 1 { "" } else { "s" });
+    print!(
+        "\n mask these {total} secrets in {} chat{}? no backup is kept · y / n: ",
+        to_mask.len(),
+        if to_mask.len() == 1 { "" } else { "s" }
+    );
     std::io::stdout().flush()?;
     let mut a = String::new();
     std::io::stdin().read_line(&mut a)?;
@@ -556,11 +697,33 @@ fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
             good += 1;
             row(n, t, &format!("{k:>7}"), &ok("✓ masked everywhere"));
         } else {
-            let failed: Vec<&str> = done.iter().filter(|r| matches!(r.state, scrub::State::Failed(_))).map(|r| r.machine.as_str()).collect();
-            row(n, t, &format!("{k:>7}"), &warn(&format!("masked, but not on {} (sb scrub --all again later)", failed.join(" "))));
+            let failed: Vec<&str> = done
+                .iter()
+                .filter(|r| matches!(r.state, scrub::State::Failed(_)))
+                .map(|r| r.machine.as_str())
+                .collect();
+            row(
+                n,
+                t,
+                &format!("{k:>7}"),
+                &warn(&format!(
+                    "masked, but not on {} (sb scrub --all again later)",
+                    failed.join(" ")
+                )),
+            );
         }
     }
-    println!("\n {}", if good == to_mask.len() { ok(&format!("✓ {masked} secrets masked in {good} chats")) } else { warn(&format!("{masked} secrets masked; {} chat(s) not finished", to_mask.len() - good)) });
+    println!(
+        "\n {}",
+        if good == to_mask.len() {
+            ok(&format!("✓ {masked} secrets masked in {good} chats"))
+        } else {
+            warn(&format!(
+                "{masked} secrets masked; {} chat(s) not finished",
+                to_mask.len() - good
+            ))
+        }
+    );
     Ok(())
 }
 
@@ -568,7 +731,10 @@ fn scrub_all(c: &rusqlite::Connection, dry: bool, files: bool) -> Result<()> {
 fn scrub_from_list(c: &rusqlite::Connection, r: &db::SessionRow) -> Result<String> {
     use std::io::Write;
     let title = r.display_title().to_string();
-    println!("\n Scrub · {title}  ({})\n", r.uid.get(..8).unwrap_or(&r.uid));
+    println!(
+        "\n Scrub · {title}  ({})\n",
+        r.uid.get(..8).unwrap_or(&r.uid)
+    );
     println!(" counting secrets on every machine…\n");
     let found = scrub::collect(c, &r.uid, true, true)?;
     scrub::print_table(&found, true, false);
@@ -583,7 +749,10 @@ fn scrub_from_list(c: &rusqlite::Connection, r: &db::SessionRow) -> Result<Strin
             "nothing found, but not every machine answered (see above)".to_string()
         }
     } else {
-        print!("\n mask these {total} secrets on {places} machine{}? no backup is kept · y / n: ", if places == 1 { "" } else { "s" });
+        print!(
+            "\n mask these {total} secrets on {places} machine{}? no backup is kept · y / n: ",
+            if places == 1 { "" } else { "s" }
+        );
         std::io::stdout().flush()?;
         let mut a = String::new();
         std::io::stdin().read_line(&mut a)?;
@@ -596,7 +765,9 @@ fn scrub_from_list(c: &rusqlite::Connection, r: &db::SessionRow) -> Result<Strin
                 mark_scrubbed(c, &r.uid);
                 format!("✓ {masked} secrets masked in \"{title}\" on every machine")
             } else {
-                format!("{masked} secrets masked, but not on every machine (see above; X again later)")
+                format!(
+                    "{masked} secrets masked, but not on every machine (see above; X again later)"
+                )
             }
         } else {
             "nothing masked".to_string()
@@ -621,9 +792,15 @@ fn main() -> Result<()> {
     let dbp = cli.db.unwrap_or_else(db::default_db);
     let mut c = db::open(&dbp)?;
     match cli.cmd.unwrap_or(Cmd::Tui) {
-        Cmd::Index { root, verbose, full } => {
+        Cmd::Index {
+            root,
+            verbose,
+            full,
+        } => {
             if db::is_replica(&c) {
-                bail!("this index is a read-only copy (made by `sb replicate` on the primary); index there");
+                bail!(
+                    "this index is a read-only copy (made by `sb replicate` on the primary); index there"
+                );
             }
             let t = std::time::Instant::now();
             if full {
@@ -642,7 +819,10 @@ fn main() -> Result<()> {
                 t.elapsed().as_secs_f32()
             );
             if s.alarms > 0 {
-                println!("⚠ {} secret(s) seen for the first time in the chats: run `sb alarms` (then rotate them)", s.alarms);
+                println!(
+                    "⚠ {} secret(s) seen for the first time in the chats: run `sb alarms` (then rotate them)",
+                    s.alarms
+                );
             }
         }
         Cmd::List { n, tool } => {
@@ -651,13 +831,28 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Search { query } => {
-            for (i, r) in db::sessions(&c, Some(&query.join(" ")), db::Filter::default())?.iter().enumerate() {
+            for (i, r) in db::sessions(&c, Some(&query.join(" ")), db::Filter::default())?
+                .iter()
+                .enumerate()
+            {
                 print_row(i, r);
-                let snip = r.snippet.clone().unwrap_or_default().replace(['\u{1}', '\u{2}'], "*").replace('\n', " ");
+                let snip = r
+                    .snippet
+                    .clone()
+                    .unwrap_or_default()
+                    .replace(['\u{1}', '\u{2}'], "*")
+                    .replace('\n', " ");
                 println!("       {snip}");
             }
         }
-        Cmd::Resume { n, tool, on, dir, print, yes } => {
+        Cmd::Resume {
+            n,
+            tool,
+            on,
+            dir,
+            print,
+            yes,
+        } => {
             let r = pick(listed(&c, tool.as_deref())?, n.unwrap_or(1))?;
             match on {
                 Some(to) => continue_on(&c, &r, &to, dir.as_deref(), print, true)?,
@@ -684,10 +879,28 @@ fn main() -> Result<()> {
         Cmd::Commands { words, n } => {
             let ws: Vec<&str> = words.iter().map(String::as_str).collect();
             for s in snippets::search(&c, &ws, n)? {
-                let runs = if s.runs > 1 { format!(" ×{}", s.runs) } else { String::new() };
+                let runs = if s.runs > 1 {
+                    format!(" ×{}", s.runs)
+                } else {
+                    String::new()
+                };
                 let lines: Vec<&str> = s.cmd.lines().collect();
-                let more = if lines.len() > 6 { format!("\n      … (+{} lines)", lines.len() - 6) } else { String::new() };
-                println!("{}  {:<6}{runs}  {}{more}", when::date_time(&s.ts), snippets::mark(s.ok), lines.iter().take(6).copied().collect::<Vec<_>>().join("\n      "));
+                let more = if lines.len() > 6 {
+                    format!("\n      … (+{} lines)", lines.len() - 6)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "{}  {:<6}{runs}  {}{more}",
+                    when::date_time(&s.ts),
+                    snippets::mark(s.ok),
+                    lines
+                        .iter()
+                        .take(6)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join("\n      ")
+                );
                 println!("      from \"{}\" ({})", s.title, s.machine);
             }
         }
@@ -705,18 +918,45 @@ fn main() -> Result<()> {
                 let places: Vec<String> = d
                     .places
                     .iter()
-                    .map(|(m, ps)| format!("{m}: {}", ps.iter().take(4).map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")))
+                    .map(|(m, ps)| {
+                        format!(
+                            "{m}: {}",
+                            ps.iter()
+                                .take(4)
+                                .map(|p| p.0.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
                     .collect();
-                println!("{}  {:<12} {:>5} msgs {:>3} chats  {}", d.label(), timeline::bar(d.messages, max, 12), d.messages, d.chats, places.join(" · "));
+                println!(
+                    "{}  {:<12} {:>5} msgs {:>3} chats  {}",
+                    d.label(),
+                    timeline::bar(d.messages, max, 12),
+                    d.messages,
+                    d.chats,
+                    places.join(" · ")
+                );
             }
         }
-        Cmd::Todos { refresh, days, add, dismiss } => {
+        Cmd::Todos {
+            refresh,
+            days,
+            add,
+            dismiss,
+        } => {
             if refresh {
                 let r = todos::refresh(&c, days)?;
-                println!("{} new follow-ups found, {} suggested, {} already in TickTick", r.found, r.kept, r.already);
+                println!(
+                    "{} new follow-ups found, {} suggested, {} already in TickTick",
+                    r.found, r.kept, r.already
+                );
             }
             let open = todos::open(&c)?;
-            let get = |n: usize| open.get(n.wrapping_sub(1)).ok_or_else(|| anyhow::anyhow!("no suggestion {n}"));
+            let get = |n: usize| {
+                open.get(n.wrapping_sub(1))
+                    .ok_or_else(|| anyhow::anyhow!("no suggestion {n}"))
+            };
             if let Some(n) = add {
                 let t = get(n)?;
                 let title = db::session_by_uid(&c, &t.machine, &t.tool, &t.uid)
@@ -728,10 +968,25 @@ fn main() -> Result<()> {
                 println!("dismissed {n}");
             } else {
                 if open.is_empty() {
-                    println!("no open suggestions{}", if refresh { "" } else { " (sb todos --refresh looks for new ones)" });
+                    println!(
+                        "no open suggestions{}",
+                        if refresh {
+                            ""
+                        } else {
+                            " (sb todos --refresh looks for new ones)"
+                        }
+                    );
                 }
                 for (i, t) in open.iter().enumerate() {
-                    println!("{:>3}  {}  {}\n       from {} on {}: {}", i + 1, when::date_time(&t.ts), t.title, t.tool, t.machine, t.source);
+                    println!(
+                        "{:>3}  {}  {}\n       from {} on {}: {}",
+                        i + 1,
+                        when::date_time(&t.ts),
+                        t.title,
+                        t.tool,
+                        t.machine,
+                        t.source
+                    );
                 }
             }
         }
@@ -752,17 +1007,111 @@ fn main() -> Result<()> {
         }
         Cmd::Doctor => doctor::run(&c)?,
         Cmd::Update { machines, dry_run } => update::run(&c, dry_run, &machines)?,
-        Cmd::Scrub { all: true, dry_run, files, .. } => scrub_all(&c, dry_run, files)?,
-        Cmd::Scrub { chat, dry_run, everywhere, files, porcelain, .. } => {
+        Cmd::Scrub {
+            pii: true,
+            explain: true,
+            min_age,
+            ..
+        } => {
+            for (ctx, n) in scrub::explain_pii(std::time::Duration::from_secs(min_age * 60), 25) {
+                println!("{n:>7}  {ctx}");
+            }
+        }
+        Cmd::Scrub {
+            pii: true,
+            dry_run,
+            everywhere,
+            files,
+            porcelain,
+            min_age,
+            yes,
+            ..
+        } => {
+            let age = std::time::Duration::from_secs(min_age * 60);
+            if porcelain {
+                if !dry_run && !yes {
+                    bail!("--pii --porcelain needs --dry-run or --yes");
+                }
+                print!(
+                    "{}",
+                    scrub::porcelain(
+                        &scrub::local_pii(dry_run, age)
+                            .unwrap_or_else(|e| scrub::State::Failed(format!("{e:#}")))
+                    )
+                );
+                return Ok(());
+            }
+            let found = scrub::collect_pii(&c, true, everywhere, age)?;
+            scrub::print_table(&found, true, files);
+            let total: usize = found.iter().map(scrub::Report::secrets).sum();
+            if dry_run || total == 0 {
+                println!(
+                    "\n{}",
+                    if total == 0 {
+                        "no personal data found"
+                    } else {
+                        "(dry run: nothing changed)"
+                    }
+                );
+                return Ok(());
+            }
+            if !yes {
+                use std::io::Write;
+                print!(
+                    "\n mask these {total} values in place (same size, '*')? no backup is kept · y / n: "
+                );
+                std::io::stdout().flush()?;
+                let mut a = String::new();
+                std::io::stdin().read_line(&mut a)?;
+                if !a.trim().eq_ignore_ascii_case("y") {
+                    println!(" nothing masked");
+                    return Ok(());
+                }
+            }
+            let done = scrub::collect_pii(&c, false, everywhere, age)?;
+            println!();
+            scrub::print_table(&done, false, files);
+            if !scrub::all_ok(&done) {
+                println!("\nnot every machine answered: run it again later");
+            }
+        }
+        Cmd::Scrub {
+            all: true,
+            dry_run,
+            files,
+            ..
+        } => scrub_all(&c, dry_run, files)?,
+        Cmd::Scrub {
+            chat,
+            dry_run,
+            everywhere,
+            files,
+            porcelain,
+            ..
+        } => {
             let chat = chat.unwrap_or_default();
             let uid = match chat.parse::<usize>() {
                 Ok(n) => pick(listed(&c, None)?, n)?.uid,
                 // a chat id looks like 306d6c8d-e7b7-…: anything else is a typo (or "help")
-                Err(_) if chat.len() >= 8 && chat.contains('-') && chat.chars().all(|c| c.is_ascii_hexdigit() || c == '-') => chat,
-                Err(_) => bail!("give a chat number from the list (sb scrub 3) or a chat id (see i in sb); sb scrub --help for more"),
+                Err(_)
+                    if chat.len() >= 8
+                        && chat.contains('-')
+                        && chat.chars().all(|c| c.is_ascii_hexdigit() || c == '-') =>
+                {
+                    chat
+                }
+                Err(_) => bail!(
+                    "give a chat number from the list (sb scrub 3) or a chat id (see i in sb); sb scrub --help for more"
+                ),
             };
             if porcelain {
-                print!("{}", scrub::porcelain(&scrub::local(&uid, dry_run).unwrap_or_else(|e| scrub::State::Failed(format!("{e:#}")))));
+                print!(
+                    "{}",
+                    scrub::porcelain(
+                        &scrub::local(&uid, dry_run)
+                            .unwrap_or_else(|e| scrub::State::Failed(format!("{e:#}")))
+                    )
+                );
                 return Ok(());
             }
             let reports = scrub::collect(&c, &uid, dry_run, everywhere)?;
@@ -776,7 +1125,15 @@ fn main() -> Result<()> {
         }
         Cmd::Alarms { ack } => match ack {
             Some(a) => {
-                let id = if a == "all" { None } else { Some(a.trim_start_matches('#').parse::<i64>().map_err(|_| anyhow::anyhow!("--ack wants an alarm id or all"))?) };
+                let id = if a == "all" {
+                    None
+                } else {
+                    Some(
+                        a.trim_start_matches('#')
+                            .parse::<i64>()
+                            .map_err(|_| anyhow::anyhow!("--ack wants an alarm id or all"))?,
+                    )
+                };
                 println!("acknowledged {}", alarms::ack(&c, id)?);
             }
             None => {
@@ -789,20 +1146,43 @@ fn main() -> Result<()> {
                 }
             }
         },
-        Cmd::Move { n, to, dir, print, tool } => {
+        Cmd::Move {
+            n,
+            to,
+            dir,
+            print,
+            tool,
+        } => {
             let r = pick(listed(&c, tool.as_deref())?, n)?;
             continue_on(&c, &r, &to, dir.as_deref(), print, false)?;
             if !print {
                 println!("resume it there with: sb resume {n}");
             }
         }
-        Cmd::Replicate { machines, mirror, force } => {
+        Cmd::Replicate {
+            machines,
+            mirror,
+            force,
+        } => {
             for l in carry::replicate(&c, &machines, mirror.as_deref(), force)? {
                 println!("{l}");
             }
         }
-        Cmd::Apply { machine, tool, uid, title, hidden, pinned, scrubbed, labels, moved_to, dir } => {
-            let Some(id) = db::session_by_uid(&c, &machine, &tool, &uid) else { bail!("no such chat here") };
+        Cmd::Apply {
+            machine,
+            tool,
+            uid,
+            title,
+            hidden,
+            pinned,
+            scrubbed,
+            labels,
+            moved_to,
+            dir,
+        } => {
+            let Some(id) = db::session_by_uid(&c, &machine, &tool, &uid) else {
+                bail!("no such chat here")
+            };
             if let Some(t) = title {
                 db::set_custom_title(&c, id, Some(&t))?;
             }
@@ -820,37 +1200,77 @@ fn main() -> Result<()> {
                 db::set_labels(&c, &tool, &uid, &ls)?;
             }
             if let Some(to) = moved_to {
-                db::record_move(&c, &uid, &tool, &machine, &to, dir.as_deref().unwrap_or("~"))?;
+                db::record_move(
+                    &c,
+                    &uid,
+                    &tool,
+                    &machine,
+                    &to,
+                    dir.as_deref().unwrap_or("~"),
+                )?;
             }
         }
         Cmd::Label { n, labels } => {
             let r = pick(listed(&c, None)?, n)?;
             set_labels(&c, &r, &labels)?;
-            let ls: Vec<String> = labels.iter().filter_map(|l| db::clean_label(l)).map(|l| format!("#{l}")).collect();
-            println!("{n}: \"{}\" {}", r.display_title(), if ls.is_empty() { "has no labels now".to_string() } else { ls.join(" ") });
+            let ls: Vec<String> = labels
+                .iter()
+                .filter_map(|l| db::clean_label(l))
+                .map(|l| format!("#{l}"))
+                .collect();
+            println!(
+                "{n}: \"{}\" {}",
+                r.display_title(),
+                if ls.is_empty() {
+                    "has no labels now".to_string()
+                } else {
+                    ls.join(" ")
+                }
+            );
         }
         Cmd::Rename { n, title } => {
             let r = pick(listed(&c, None)?, n)?;
             let t = title.join(" ");
             set_title(&c, &r, &t)?;
             if t.trim().is_empty() {
-                println!("{n}: back to the automatic title \"{}\"", r.ai_title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(&r.title));
+                println!(
+                    "{n}: back to the automatic title \"{}\"",
+                    r.ai_title
+                        .as_deref()
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or(&r.title)
+                );
             } else {
                 println!("{n}: \"{}\" -> \"{}\"", r.display_title(), t.trim());
             }
         }
-        Cmd::Titles { all, limit, dry_run, jobs } => {
+        Cmd::Titles {
+            all,
+            limit,
+            dry_run,
+            jobs,
+        } => {
             if db::is_replica(&c) {
                 bail!("this index is a read-only copy; titles are made on the primary");
             }
-            let (_, bad) = titles::run(&c, &titles::Opts { all, limit, dry_run, jobs })?;
+            let (_, bad) = titles::run(
+                &c,
+                &titles::Opts {
+                    all,
+                    limit,
+                    dry_run,
+                    jobs,
+                },
+            )?;
             if bad > 0 {
                 std::process::exit(1);
             }
         }
         Cmd::Stats => {
             // section lines run to the edge of the terminal, not past it
-            let w = crossterm::terminal::size().map(|(w, _)| w as usize).unwrap_or(100);
+            let w = crossterm::terminal::size()
+                .map(|(w, _)| w as usize)
+                .unwrap_or(100);
             for l in stats::lines(&stats::compute(&c)?) {
                 let t = stats::plain(&l);
                 if t.starts_with(stats::RULE) {
@@ -861,8 +1281,15 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Machines { cached } => {
-            let ms = if cached { machines::cached(&c)? } else { machines::refresh(&c)? };
-            println!("{:<8} {:<18} {:<7} {:<30} {:<30} cursor-agent", "machine", "tailnet", "os", "claude", "codex");
+            let ms = if cached {
+                machines::cached(&c)?
+            } else {
+                machines::refresh(&c)?
+            };
+            println!(
+                "{:<8} {:<18} {:<7} {:<30} {:<30} cursor-agent",
+                "machine", "tailnet", "os", "claude", "codex"
+            );
             for m in &ms {
                 let net = match m.online {
                     Some(true) => "online".to_string(),
@@ -871,7 +1298,10 @@ fn main() -> Result<()> {
                 };
                 let cells: Vec<String> = m.tools.iter().map(|t| machines::cell(t).0).collect();
                 let os = if m.os == "Darwin" { "macOS" } else { &m.os };
-                println!("{:<8} {:<18} {:<7} {:<30} {:<30} {}", m.machine, net, os, cells[0], cells[1], cells[2]);
+                println!(
+                    "{:<8} {:<18} {:<7} {:<30} {:<30} {}",
+                    m.machine, net, os, cells[0], cells[1], cells[2]
+                );
                 if !m.error.is_empty() {
                     println!("         {}", m.error);
                 }
@@ -892,10 +1322,13 @@ fn main() -> Result<()> {
             loop {
                 match tui::run(&c, &dbp, std::mem::take(&mut status), place.take())? {
                     tui::Outcome::Resume(r) => resume(&r, false, None)?,
-                    tui::Outcome::Move(r, to, dir) => continue_on(&c, &r, &to, dir.as_deref(), false, true)?,
+                    tui::Outcome::Move(r, to, dir) => {
+                        continue_on(&c, &r, &to, dir.as_deref(), false, true)?
+                    }
                     tui::Outcome::AutoContinue(r, why) => auto_continue(&c, &r, &why, true, false)?,
                     tui::Outcome::Scrub(r, p) => {
-                        status = scrub_from_list(&c, &r).unwrap_or_else(|e| format!("scrub stopped: {e:#}"));
+                        status = scrub_from_list(&c, &r)
+                            .unwrap_or_else(|e| format!("scrub stopped: {e:#}"));
                         place = Some(p);
                         continue;
                     }

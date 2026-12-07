@@ -4,7 +4,7 @@
 //! first under <backup_dir>/<machine>/<dd-mm-yyyy>/scrollback-<old version>, and a new binary only
 //! replaces the old one after it ran there (`--version`).
 use crate::{carry, machines, resume};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,9 +48,18 @@ fn expand(p: &str) -> PathBuf {
 }
 
 fn git(src: &Path, args: &[&str]) -> Result<String> {
-    let o = Command::new("git").arg("-C").arg(src).args(args).output().context("git")?;
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(src)
+        .args(args)
+        .output()
+        .context("git")?;
     if !o.status.success() {
-        bail!("git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr).trim());
+        bail!(
+            "git {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
@@ -60,37 +69,65 @@ fn free_name(p: PathBuf) -> PathBuf {
     if !p.exists() {
         return p;
     }
-    (2..).map(|i| PathBuf::from(format!("{}-{i}", p.display()))).find(|q| !q.exists()).unwrap()
+    (2..)
+        .map(|i| PathBuf::from(format!("{}-{i}", p.display())))
+        .find(|q| !q.exists())
+        .unwrap()
 }
 
 pub fn run(c: &Connection, dry: bool, only: &[String]) -> Result<()> {
     let src = expand(&resume::config("source").unwrap_or_else(|| "~/src/scrollback".into()));
     if !src.join("Cargo.toml").is_file() {
-        bail!("no sb source in {} here: run sb update where the source is (config: source = …)", src.display());
+        bail!(
+            "no sb source in {} here: run sb update where the source is (config: source = …)",
+            src.display()
+        );
     }
     if !git(&src, &["status", "--porcelain", "--untracked-files=no"])?.is_empty() {
-        bail!("{} has changes that aren't committed: commit them first (every machine gets the same commit)", src.display());
+        bail!(
+            "{} has changes that aren't committed: commit them first (every machine gets the same commit)",
+            src.display()
+        );
     }
     println!("building sb in {}…", src.display());
-    let o = Command::new("cargo").args(["build", "--release", "-q"]).current_dir(&src).output().context("cargo")?;
+    let o = Command::new("cargo")
+        .args(["build", "--release", "-q"])
+        .current_dir(&src)
+        .output()
+        .context("cargo")?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);
         let tail: Vec<&str> = err.lines().rev().take(20).collect();
-        bail!("the build failed:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+        bail!(
+            "the build failed:\n{}",
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        );
     }
     let bin = src.join("target/release/scrollback");
-    let new_v = String::from_utf8_lossy(&Command::new(&bin).arg("--version").output()?.stdout).trim().to_string();
+    let new_v = String::from_utf8_lossy(&Command::new(&bin).arg("--version").output()?.stdout)
+        .trim()
+        .to_string();
     let bytes = std::fs::read(&bin)?;
     let commit = git(&src, &["rev-parse", "HEAD"])?;
     let branch = git(&src, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    let here_os = String::from_utf8_lossy(&Command::new("uname").arg("-sm").output()?.stdout).trim().to_string();
-    let backups = expand(&resume::config("backup_dir").unwrap_or_else(|| crate::xdg::data().join("old-versions").display().to_string()));
+    let here_os = String::from_utf8_lossy(&Command::new("uname").arg("-sm").output()?.stdout)
+        .trim()
+        .to_string();
+    let backups = expand(&resume::config("backup_dir").unwrap_or_else(|| {
+        crate::xdg::data()
+            .join("old-versions")
+            .display()
+            .to_string()
+    }));
     let day = chrono::Local::now().format("%d-%m-%Y").to_string();
     println!("new: {new_v} (commit {})\n", &commit[..commit.len().min(7)]);
 
     let mut bundle: Option<Vec<u8>> = None;
     let (mut done, mut fine, mut bad) = (0, 0, 0);
-    for m in machines::names(c)?.into_iter().filter(|m| only.is_empty() || only.contains(m)) {
+    for m in machines::names(c)?
+        .into_iter()
+        .filter(|m| only.is_empty() || only.contains(m))
+    {
         let probe = match carry::sh_on(&m, PROBE_SH, Vec::new(), Duration::from_secs(30)) {
             Ok(o) if o.code == 0 => String::from_utf8_lossy(&o.stdout).to_string(),
             Ok(o) => {
@@ -105,9 +142,19 @@ pub fn run(c: &Connection, dry: bool, only: &[String]) -> Result<()> {
             }
         };
         let l: Vec<&str> = probe.lines().map(str::trim).collect();
-        let (os, old_v, size, their_commit) = (l.first().copied().unwrap_or(""), l.get(1).copied().unwrap_or("none"), l.get(2).copied().unwrap_or("0"), l.get(3).copied().unwrap_or("none"));
+        let (os, old_v, size, their_commit) = (
+            l.first().copied().unwrap_or(""),
+            l.get(1).copied().unwrap_or("none"),
+            l.get(2).copied().unwrap_or("0"),
+            l.get(3).copied().unwrap_or("none"),
+        );
         let copy = os == here_os;
-        let current = old_v == new_v && if copy { size == bytes.len().to_string() } else { their_commit == commit };
+        let current = old_v == new_v
+            && if copy {
+                size == bytes.len().to_string()
+            } else {
+                their_commit == commit
+            };
         if current {
             println!("{m:<6} up to date ({old_v})");
             fine += 1;
@@ -121,7 +168,12 @@ pub fn run(c: &Connection, dry: bool, only: &[String]) -> Result<()> {
         // the old binary first
         let mut kept = String::from("nothing to keep");
         if old_v != "none" {
-            let o = carry::sh_on(&m, r#"cat "$HOME/.local/bin/scrollback""#, Vec::new(), Duration::from_secs(300))?;
+            let o = carry::sh_on(
+                &m,
+                r#"cat "$HOME/.local/bin/scrollback""#,
+                Vec::new(),
+                Duration::from_secs(300),
+            )?;
             if o.code != 0 || o.stdout.len().to_string() != size {
                 println!("{m:<6} skipped: could not keep a copy of its old binary first");
                 bad += 1;
@@ -145,15 +197,37 @@ pub fn run(c: &Connection, dry: bool, only: &[String]) -> Result<()> {
                 let _ = std::fs::remove_file(&tmp);
             }
             let script = BUILD_SH.replace("BRANCH", &resume::sq(&branch));
-            carry::sh_on(&m, &script, bundle.clone().unwrap_or_default(), Duration::from_secs(1200))
+            carry::sh_on(
+                &m,
+                &script,
+                bundle.clone().unwrap_or_default(),
+                Duration::from_secs(1200),
+            )
         };
         match o {
-            Ok(o) if o.code == 0 && String::from_utf8_lossy(&o.stdout).lines().last().map(str::trim) == Some(new_v.as_str()) => {
+            Ok(o)
+                if o.code == 0
+                    && String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .last()
+                        .map(str::trim)
+                        == Some(new_v.as_str()) =>
+            {
                 println!("{m:<6} {old_v} → {new_v} ✓ ({how}; {kept})");
                 done += 1;
             }
             Ok(o) => {
-                let err = o.stderr.trim().lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n       ");
+                let err = o
+                    .stderr
+                    .trim()
+                    .lines()
+                    .rev()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n       ");
                 println!("{m:<6} failed, still {old_v}: {err}");
                 bad += 1;
             }

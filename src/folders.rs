@@ -4,8 +4,8 @@
 //! timeouts). Results are cached in `folder_status` and refreshed at most once a day.
 //! An unreachable machine leaves its chats unmarked (unknown), never "missing".
 use crate::resume;
-use anyhow::{bail, Result};
-use rusqlite::{params, Connection};
+use anyhow::{Result, bail};
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -15,7 +15,10 @@ pub const MAX_AGE: i64 = 24 * 3600;
 const REMOTE_DEADLINE: Duration = Duration::from_secs(40);
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Project strings per machine (absolute paths, or Cursor's encoded names).
@@ -122,18 +125,29 @@ fn check_remote(machine: &str, ps: &[String], hosts: &str) -> Result<Vec<Check>>
     };
     let out = reader.join().unwrap_or_default();
     if !status.success() {
-        bail!("{machine}: no key login (offline, asleep, or it would need a password; exit {})", status.code().unwrap_or(-1));
+        bail!(
+            "{machine}: no key login (offline, asleep, or it would need a password; exit {})",
+            status.code().unwrap_or(-1)
+        );
     }
     let lines: Vec<&str> = out.lines().collect();
     if lines.len() != ps.len() {
-        bail!("{machine}: got {} answers for {} folders", lines.len(), ps.len());
+        bail!(
+            "{machine}: got {} answers for {} folders",
+            lines.len(),
+            ps.len()
+        );
     }
     Ok(ps
         .iter()
         .zip(lines)
         .map(|(p, l)| {
             let (ok, res) = l.split_once('\t').unwrap_or((l, ""));
-            (p.clone(), ok == "1", Some(res.to_string()).filter(|r| !r.is_empty()))
+            (
+                p.clone(),
+                ok == "1",
+                Some(res.to_string()).filter(|r| !r.is_empty()),
+            )
         })
         .collect())
 }
@@ -163,7 +177,11 @@ pub fn refresh(c: &Connection, machines: Option<&[String]>) -> Result<Vec<String
         if machines.is_some_and(|ms| !ms.contains(&m)) {
             continue;
         }
-        let res = if m == here { Ok(check_local(&ps)) } else { check_remote(&m, &ps, &hosts) };
+        let res = if m == here {
+            Ok(check_local(&ps))
+        } else {
+            check_remote(&m, &ps, &hosts)
+        };
         match res {
             Ok(checks) => {
                 store(c, &m, &checks)?;
@@ -186,8 +204,18 @@ mod tests {
         let base = std::env::temp_dir().join(format!("sb-fold-{}", std::process::id()));
         std::fs::create_dir_all(base.join("my-app/src")).unwrap();
         std::fs::create_dir_all(base.join(".config/tmux")).unwrap();
-        let dot = format!("{}-config-tmux", base.to_string_lossy().trim_start_matches('/').replace('/', "-"));
-        let enc = format!("{}-my-app-src", base.to_string_lossy().trim_start_matches('/').replace('/', "-"));
+        let dot = format!(
+            "{}-config-tmux",
+            base.to_string_lossy()
+                .trim_start_matches('/')
+                .replace('/', "-")
+        );
+        let enc = format!(
+            "{}-my-app-src",
+            base.to_string_lossy()
+                .trim_start_matches('/')
+                .replace('/', "-")
+        );
         let abs = base.to_string_lossy().into_owned();
         let input = format!("{enc}\n{abs}\n/no/such/dir\nno-such-thing-here\n{dot}\n");
         let mut ch = Command::new("sh")
@@ -196,7 +224,11 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        ch.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        ch.stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
         let out = String::from_utf8(ch.wait_with_output().unwrap().stdout).unwrap();
         let want = format!(
             "1\t{}\n1\t{abs}\n0\t/no/such/dir\n0\t\n1\t{}\n",
@@ -204,7 +236,10 @@ mod tests {
             base.join(".config/tmux").display()
         );
         assert_eq!(out, want);
-        assert_eq!(resume::cursor_dir_local(&enc).as_deref(), Some(base.join("my-app/src").to_str().unwrap()));
+        assert_eq!(
+            resume::cursor_dir_local(&enc).as_deref(),
+            Some(base.join("my-app/src").to_str().unwrap())
+        );
         std::fs::remove_dir_all(base).ok();
     }
 }

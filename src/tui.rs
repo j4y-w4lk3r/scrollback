@@ -12,11 +12,11 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, List, ListItem, ListState, Paragraph},
-    Frame,
 };
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -137,7 +137,14 @@ impl Searcher {
                 }
             }
         });
-        Searcher { tx, rx, interrupt: ih_rx.recv_timeout(Duration::from_secs(5)).ok(), generation: 0, changed: None, busy: false }
+        Searcher {
+            tx,
+            rx,
+            interrupt: ih_rx.recv_timeout(Duration::from_secs(5)).ok(),
+            generation: 0,
+            changed: None,
+            busy: false,
+        }
     }
 
     fn send(&mut self, q: Query, f: Filter) {
@@ -167,10 +174,18 @@ enum Tab {
 }
 
 /// The tabs at the top. Stats stands for its three views (Usage, Timeline, Machines).
-const TABS: [(Tab, &str); 3] = [(Tab::Chats, "Chats"), (Tab::Inbox, "Inbox"), (Tab::Stats, "Stats")];
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Chats, "Chats"),
+    (Tab::Inbox, "Inbox"),
+    (Tab::Stats, "Stats"),
+];
 
 /// The views inside the Stats tab, switched with ←/→ (h/l).
-const STATS_VIEWS: [(Tab, &str); 3] = [(Tab::Stats, "Usage"), (Tab::Timeline, "Timeline"), (Tab::Machines, "Machines")];
+const STATS_VIEWS: [(Tab, &str); 3] = [
+    (Tab::Stats, "Usage"),
+    (Tab::Timeline, "Timeline"),
+    (Tab::Machines, "Machines"),
+];
 
 /// The top tab a view belongs to.
 fn group(t: Tab) -> Tab {
@@ -224,18 +239,38 @@ enum InboxItem {
 enum Mode {
     List,
     Search,
-    Rename { row: Box<SessionRow>, buf: String },
-    Move { row: Box<SessionRow>, stage: MoveStage, buf: String },
+    Rename {
+        row: Box<SessionRow>,
+        buf: String,
+    },
+    Move {
+        row: Box<SessionRow>,
+        stage: MoveStage,
+        buf: String,
+    },
     /// y/n: continue this chat here (folder gone / machine offline)
-    Confirm { row: Box<SessionRow>, why: String },
+    Confirm {
+        row: Box<SessionRow>,
+        why: String,
+    },
     /// typing a question for `a`
-    Ask { buf: String },
+    Ask {
+        buf: String,
+    },
     /// d: typing a date to jump to
-    Jump { buf: String },
+    Jump {
+        buf: String,
+    },
     /// l: typing the chat's labels
-    Label { row: Box<SessionRow>, buf: String },
+    Label {
+        row: Box<SessionRow>,
+        buf: String,
+    },
     /// Claude's answer (or "asking…")
-    Answer { question: String, page: Page },
+    Answer {
+        question: String,
+        page: Page,
+    },
     Reader(Box<Reader>),
 }
 
@@ -412,7 +447,8 @@ impl App {
             db_path: db_path.to_path_buf(),
             scope: Scope::All,
             searcher: Searcher::start(db_path),
-            replica: db::is_replica(c).then(|| db::meta(c, "primary").unwrap_or_else(|| "?".into())),
+            replica: db::is_replica(c)
+                .then(|| db::meta(c, "primary").unwrap_or_else(|| "?".into())),
             known_machines: machines::names(c).unwrap_or_default(),
             newest: db::newest_id(c),
             alarm_count: alarms::count(c),
@@ -472,7 +508,10 @@ impl App {
         self.show_tokens = p.show_tokens;
         refresh(c, self, false);
         if let Some((tool, uid)) = p.sel
-            && let Some(i) = self.rows.iter().position(|r| r.tool == tool && r.uid == uid)
+            && let Some(i) = self
+                .rows
+                .iter()
+                .position(|r| r.tool == tool && r.uid == uid)
         {
             self.sel = Some(i);
             self.offset = i.saturating_sub(p.sel_line);
@@ -485,7 +524,8 @@ impl App {
 
     /// In the plain chat list with nothing open or typed: a reload won't take anything away.
     fn at_rest(&self) -> bool {
-        (group(self.tab) == Tab::Stats && self.tab != Tab::Machines || self.tab == Tab::Chats && matches!(self.mode, Mode::List))
+        (group(self.tab) == Tab::Stats && self.tab != Tab::Machines
+            || self.tab == Tab::Chats && matches!(self.mode, Mode::List))
             && self.help.is_none()
             && self.info.is_none()
             && self.searcher.changed.is_none()
@@ -494,7 +534,10 @@ impl App {
     }
 
     fn filter(&self) -> Filter {
-        Filter { hidden: self.show_hidden, helpers: self.show_helpers }
+        Filter {
+            hidden: self.show_hidden,
+            helpers: self.show_helpers,
+        }
     }
 
     fn parsed(&self) -> Query {
@@ -534,8 +577,17 @@ impl App {
         self.rows.sort_by_key(|r| !r.pinned);
         let by_day = self.sort != Sort::Messages;
         // day lines: below the pinned ones the rows come by date, so a new day starts where the date changes
-        let days: Vec<Option<chrono::NaiveDate>> =
-            self.rows.iter().map(|r| if r.pinned || !by_day { None } else { when::day(&r.ended) }).collect();
+        let days: Vec<Option<chrono::NaiveDate>> = self
+            .rows
+            .iter()
+            .map(|r| {
+                if r.pinned || !by_day {
+                    None
+                } else {
+                    when::day(&r.ended)
+                }
+            })
+            .collect();
         self.row_days = self
             .rows
             .iter()
@@ -553,21 +605,61 @@ impl App {
             })
             .collect();
         let notes: Vec<String> = self.rows.iter().map(row_notes).collect();
-        let notes_w = notes.iter().map(|n| n.width()).max().unwrap_or(0).min(NOTES_MAX);
+        let notes_w = notes
+            .iter()
+            .map(|n| n.width())
+            .max()
+            .unwrap_or(0)
+            .min(NOTES_MAX);
         // columns before the title: number, ●, time, tool, machine, tokens, folder mark + folder
         // (each │ separator is 3 columns: " │ ")
         // pinned chats show their date (dd/mm/yyyy) instead of the time: a wider column then
         // (and every chat does when there are no day lines)
-        let time_w = if !by_day || self.rows.iter().any(|r| r.pinned) { 10 } else { 5 };
-        let fixed = num_w + 1 + 2 + time_w + 3 + 7 + 5 + 3 + if tok { 9 } else { 0 } + if self.icons { 2 } else { 1 } + 18 + 3;
+        let time_w = if !by_day || self.rows.iter().any(|r| r.pinned) {
+            10
+        } else {
+            5
+        };
+        let fixed = num_w
+            + 1
+            + 2
+            + time_w
+            + 3
+            + 7
+            + 5
+            + 3
+            + if tok { 9 } else { 0 }
+            + if self.icons { 2 } else { 1 }
+            + 18
+            + 3;
         let tail = 3 + 7 + if notes_w > 0 { 2 + notes_w } else { 0 };
-        let title_w = if self.list_w == 0 { TITLE_W } else { (self.list_w as usize).saturating_sub(fixed + tail).max(TITLE_MIN) };
+        let title_w = if self.list_w == 0 {
+            TITLE_W
+        } else {
+            (self.list_w as usize)
+                .saturating_sub(fixed + tail)
+                .max(TITLE_MIN)
+        };
         let words: Vec<String> = if self.cmd_scope() {
             Vec::new()
         } else {
-            self.parsed().words.iter().map(|w| w.trim_end_matches('*').to_lowercase()).filter(|w| w.chars().count() >= 2).collect()
+            self.parsed()
+                .words
+                .iter()
+                .map(|w| w.trim_end_matches('*').to_lowercase())
+                .filter(|w| w.chars().count() >= 2)
+                .collect()
         };
-        let look = Look { dirs: &self.dirs, icons: self.icons, title_w, notes_w, words: &words, time_w, dated: !by_day, alarms: &self.alarm_uids };
+        let look = Look {
+            dirs: &self.dirs,
+            icons: self.icons,
+            title_w,
+            notes_w,
+            words: &words,
+            time_w,
+            dated: !by_day,
+            alarms: &self.alarm_uids,
+        };
         self.items = self
             .rows
             .iter()
@@ -578,7 +670,12 @@ impl App {
     }
 }
 
-pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>) -> Result<Outcome> {
+pub fn run(
+    c: &Connection,
+    db_path: &Path,
+    status: String,
+    place: Option<Place>,
+) -> Result<Outcome> {
     let mut app = App::new(c, db_path)?;
     if let Some(p) = place {
         app.restore(c, p);
@@ -597,7 +694,11 @@ pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>)
                 crossterm::execute!(term.backend_mut(), EndSynchronizedUpdate)?;
                 dirty = false;
                 // the frame just found out the window is wide: show the preview right away
-                if app.wide && app.tab == Tab::Chats && app.sel.and_then(|i| app.rows.get(i)).map(|r| r.id) != app.preview.as_ref().map(|p| p.id) {
+                if app.wide
+                    && app.tab == Tab::Chats
+                    && app.sel.and_then(|i| app.rows.get(i)).map(|r| r.id)
+                        != app.preview.as_ref().map(|p| p.id)
+                {
                     dirty = true;
                     continue;
                 }
@@ -632,7 +733,9 @@ pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>)
             }
             // wait for a key, but look at the background work now and then
             let wait = match app.searcher.changed {
-                Some(t) => DEBOUNCE.saturating_sub(t.elapsed()).max(Duration::from_millis(1)),
+                Some(t) => DEBOUNCE
+                    .saturating_sub(t.elapsed())
+                    .max(Duration::from_millis(1)),
                 None if app.searcher.busy => Duration::from_millis(15),
                 None => Duration::from_millis(250),
             };
@@ -660,7 +763,10 @@ pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>)
                 }
                 if app.index_changed && app.at_rest() {
                     let at = chrono::Local::now().format("%H:%M");
-                    return Ok(Outcome::Reopen(format!("new chats synced at {at}: refreshed"), app.place()));
+                    return Ok(Outcome::Reopen(
+                        format!("new chats synced at {at}: refreshed"),
+                        app.place(),
+                    ));
                 }
                 continue;
             }
@@ -694,11 +800,17 @@ pub fn run(c: &Connection, db_path: &Path, status: String, place: Option<Place>)
 fn try_resume(app: &mut App, r: SessionRow) -> Option<Outcome> {
     let now = r.current();
     if let Some(why) = carry::needs_continue(&r) {
-        app.mode = Mode::Confirm { row: Box::new(r), why };
+        app.mode = Mode::Confirm {
+            row: Box::new(r),
+            why,
+        };
         return None;
     }
     if now.machine != resume::this_machine() && carry::online(&now.machine) == Some(false) {
-        app.status = format!("{} is offline: press m to continue this chat on another machine", now.machine);
+        app.status = format!(
+            "{} is offline: press m to continue this chat on another machine",
+            now.machine
+        );
         return None;
     }
     Some(Outcome::Resume(Box::new(r)))
@@ -752,7 +864,10 @@ fn poll_background(c: &Connection, app: &mut App) -> bool {
             Ok(r) => {
                 app.todos_busy = None;
                 app.status = match r {
-                    Ok(r) => format!("{} new follow-ups found, {} suggested, {} already in TickTick", r.found, r.kept, r.already),
+                    Ok(r) => format!(
+                        "{} new follow-ups found, {} suggested, {} already in TickTick",
+                        r.found, r.kept, r.already
+                    ),
                     Err(e) => format!("could not look for follow-ups: {e}"),
                 };
                 load_inbox(c, app);
@@ -797,11 +912,19 @@ fn export_chat(c: &Connection, r: &SessionRow) -> Result<String> {
         None => PathBuf::from(&base),
     };
     std::fs::create_dir_all(&dir)?;
-    let date = when::day(&r.ended).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+    let date = when::day(&r.ended)
+        .map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default();
     let slug: String = r
         .display_title()
         .chars()
-        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .split('-')
         .filter(|w| !w.is_empty())
@@ -810,9 +933,17 @@ fn export_chat(c: &Connection, r: &SessionRow) -> Result<String> {
         .join("-");
     let md = export::markdown(c, r)?;
     for i in 0..100 {
-        let name = if i == 0 { format!("{date}-{slug}.md") } else { format!("{date}-{slug}-{i}.md") };
+        let name = if i == 0 {
+            format!("{date}-{slug}.md")
+        } else {
+            format!("{date}-{slug}-{i}.md")
+        };
         let p = dir.join(name);
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+        {
             use std::io::Write;
             f.write_all(md.as_bytes())?;
             return Ok(p.to_string_lossy().into_owned());
@@ -823,22 +954,43 @@ fn export_chat(c: &Connection, r: &SessionRow) -> Result<String> {
 
 fn load_timeline(c: &Connection, app: &mut App) {
     app.days = timeline::days(c).unwrap_or_default();
-    let max = app.days.iter().take(60).map(|d| d.messages).max().unwrap_or(1);
+    let max = app
+        .days
+        .iter()
+        .take(60)
+        .map(|d| d.messages)
+        .max()
+        .unwrap_or(1);
     let items = app.days.iter().map(|d| day_item(d, max)).collect();
     app.timeline.set(items);
 }
 
 fn day_item(d: &timeline::Day, max: i64) -> ListItem<'static> {
     let today = d.date == chrono::Local::now().format("%Y-%m-%d").to_string();
-    let date_style = if today { Style::new().fg(Color::LightGreen).bold() } else { Style::new() };
+    let date_style = if today {
+        Style::new().fg(Color::LightGreen).bold()
+    } else {
+        Style::new()
+    };
     let mut lines = vec![Line::from(vec![
         Span::styled(format!(" {:<15}", d.label()), date_style),
-        Span::styled(format!("{:<20}", timeline::bar(d.messages, max, 20)), Style::new().fg(MAUVE)),
+        Span::styled(
+            format!("{:<20}", timeline::bar(d.messages, max, 20)),
+            Style::new().fg(MAUVE),
+        ),
         Span::raw(format!(" {:>5} msgs  {:>3} chats", d.messages, d.chats)).dim(),
     ])];
     for (m, ps) in &d.places {
-        let names: Vec<String> = ps.iter().take(6).map(|(p, n)| format!("{p} ({n})")).collect();
-        let more = if ps.len() > 6 { format!(" +{}", ps.len() - 6) } else { String::new() };
+        let names: Vec<String> = ps
+            .iter()
+            .take(6)
+            .map(|(p, n)| format!("{p} ({n})"))
+            .collect();
+        let more = if ps.len() > 6 {
+            format!(" +{}", ps.len() - 6)
+        } else {
+            String::new()
+        };
         lines.push(Line::from(vec![
             Span::raw("     "),
             Span::raw(format!("{m:<6} ")).fg(Color::Cyan),
@@ -865,11 +1017,29 @@ fn load_inbox(c: &Connection, app: &mut App) {
                     Span::styled(" ⚠ secret  ", Style::new().fg(MISSING).bold()),
                     Span::raw(format!("{} · {}… ({} chars)", a.rule, a.prefix, a.len)),
                 ]),
-                Line::from(Span::raw(format!("            in \"{}\" ({} on {}) · rotate it, then x", a.title, a.tool, a.machine)).dim()),
+                Line::from(
+                    Span::raw(format!(
+                        "            in \"{}\" ({} on {}) · rotate it, then x",
+                        a.title, a.tool, a.machine
+                    ))
+                    .dim(),
+                ),
             ]),
             InboxItem::Todo(t) => ListItem::new(vec![
-                Line::from(vec![Span::styled(" ○ idea    ", Style::new().fg(Color::LightBlue)), Span::raw(t.title.clone()).bold()]),
-                Line::from(Span::raw(format!("            {} · {} on {} · {}", when::date_time(&t.ts), t.tool, t.machine, t.source)).dim()),
+                Line::from(vec![
+                    Span::styled(" ○ idea    ", Style::new().fg(Color::LightBlue)),
+                    Span::raw(t.title.clone()).bold(),
+                ]),
+                Line::from(
+                    Span::raw(format!(
+                        "            {} · {} on {} · {}",
+                        when::date_time(&t.ts),
+                        t.tool,
+                        t.machine,
+                        t.source
+                    ))
+                    .dim(),
+                ),
             ]),
         })
         .collect();
@@ -890,13 +1060,33 @@ fn load_snippets(c: &Connection, app: &mut App) {
                 Some(false) => ("failed", Style::new().fg(MISSING)),
                 None => ("?     ", Style::new().fg(MUTED)),
             };
-            let runs = if s.runs > 1 { format!(" ×{}", s.runs) } else { String::new() };
+            let runs = if s.runs > 1 {
+                format!(" ×{}", s.runs)
+            } else {
+                String::new()
+            };
             let first = s.cmd.lines().next().unwrap_or("").to_string();
             let more = s.cmd.lines().count().saturating_sub(1);
-            let more = if more > 0 { format!("  (+{more} lines)") } else { String::new() };
+            let more = if more > 0 {
+                format!("  (+{more} lines)")
+            } else {
+                String::new()
+            };
             ListItem::new(vec![
-                Line::from(vec![Span::styled(format!(" {mark} "), st), Span::raw(first), Span::raw(more).dim()]),
-                Line::from(Span::raw(format!("        {}{runs} · {} · {}", when::date_time(&s.ts), s.machine, s.title)).dim()),
+                Line::from(vec![
+                    Span::styled(format!(" {mark} "), st),
+                    Span::raw(first),
+                    Span::raw(more).dim(),
+                ]),
+                Line::from(
+                    Span::raw(format!(
+                        "        {}{runs} · {} · {}",
+                        when::date_time(&s.ts),
+                        s.machine,
+                        s.title
+                    ))
+                    .dim(),
+                ),
             ])
         })
         .collect();
@@ -907,14 +1097,28 @@ fn load_snippets(c: &Connection, app: &mut App) {
 
 /// Open chat `id` in the reader (Chats tab).
 fn open_chat(c: &Connection, app: &mut App, id: i64) -> Result<()> {
-    let rows = db::sessions(c, None, Filter { hidden: true, helpers: true })?;
+    let rows = db::sessions(
+        c,
+        None,
+        Filter {
+            hidden: true,
+            helpers: true,
+        },
+    )?;
     let Some(r) = rows.into_iter().find(|r| r.id == id) else {
         app.status = "that chat is not in the index (anymore)".into();
         return Ok(());
     };
     let msgs = db::messages(c, r.id)?;
     app.tab = Tab::Chats;
-    app.mode = Mode::Reader(Box::new(Reader { row: r, msgs, expand: false, scroll: 0, goto_msg: None, cache: None }));
+    app.mode = Mode::Reader(Box::new(Reader {
+        row: r,
+        msgs,
+        expand: false,
+        scroll: 0,
+        goto_msg: None,
+        cache: None,
+    }));
     Ok(())
 }
 
@@ -924,7 +1128,11 @@ fn start_move(app: &mut App, r: SessionRow) {
         app.status = "Cursor chats can't be moved: cursor-agent keeps its chats in its own store (Enter reads it here)".into();
         return;
     }
-    app.mode = Mode::Move { row: Box::new(r), stage: MoveStage::Machine, buf: resume::this_machine() };
+    app.mode = Mode::Move {
+        row: Box::new(r),
+        stage: MoveStage::Machine,
+        buf: resume::this_machine(),
+    };
 }
 
 fn set_tab(c: &Connection, app: &mut App, t: Tab) {
@@ -933,7 +1141,10 @@ fn set_tab(c: &Connection, app: &mut App, t: Tab) {
     match t {
         Tab::Stats => load_stats(c, app),
         Tab::Machines => {
-            app.machines.lines = machine_lines(&machines::cached(c).unwrap_or_default(), app.machines_busy.is_some());
+            app.machines.lines = machine_lines(
+                &machines::cached(c).unwrap_or_default(),
+                app.machines_busy.is_some(),
+            );
             // check again when it's been a while (or never)
             if machines::age(c).is_none_or(|a| a > 600) {
                 start_machine_check(app);
@@ -955,7 +1166,10 @@ fn stats_view_key(c: &Connection, app: &mut App, k: KeyEvent) -> bool {
         KeyCode::Left | KeyCode::Char('h') => STATS_VIEWS.len() - 1,
         _ => return false,
     };
-    let pos = STATS_VIEWS.iter().position(|(t, _)| *t == app.tab).unwrap_or(0);
+    let pos = STATS_VIEWS
+        .iter()
+        .position(|(t, _)| *t == app.tab)
+        .unwrap_or(0);
     set_tab(c, app, STATS_VIEWS[(pos + d) % STATS_VIEWS.len()].0);
     true
 }
@@ -974,7 +1188,9 @@ fn start_machine_check(app: &mut App) {
     let (tx, rx) = mpsc::channel();
     let db = app.db_path.clone();
     std::thread::spawn(move || {
-        let r = db::open(&db).and_then(|c| machines::refresh(&c)).map_err(|e| format!("{e:#}"));
+        let r = db::open(&db)
+            .and_then(|c| machines::refresh(&c))
+            .map_err(|e| format!("{e:#}"));
         let _ = tx.send(r);
     });
     app.machines_busy = Some(rx);
@@ -982,7 +1198,9 @@ fn start_machine_check(app: &mut App) {
 
 /// A finished background machine check: show it. True when something changed.
 fn poll_machines(c: &Connection, app: &mut App) -> bool {
-    let Some(rx) = &app.machines_busy else { return false };
+    let Some(rx) = &app.machines_busy else {
+        return false;
+    };
     match rx.try_recv() {
         Ok(r) => {
             app.machines_busy = None;
@@ -1028,7 +1246,15 @@ fn types_text(app: &App) -> bool {
     }
     app.info.is_none()
         && app.tab == Tab::Chats
-        && matches!(app.mode, Mode::Search | Mode::Rename { .. } | Mode::Move { .. } | Mode::Ask { .. } | Mode::Jump { .. } | Mode::Label { .. })
+        && matches!(
+            app.mode,
+            Mode::Search
+                | Mode::Rename { .. }
+                | Mode::Move { .. }
+                | Mode::Ask { .. }
+                | Mode::Jump { .. }
+                | Mode::Label { .. }
+        )
 }
 
 fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
@@ -1050,8 +1276,16 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
         app.info = None;
         return Ok(None);
     }
-    let typing = matches!(app.mode, Mode::Search | Mode::Rename { .. } | Mode::Move { .. } | Mode::Ask { .. } | Mode::Confirm { .. } | Mode::Jump { .. } | Mode::Label { .. })
-        && app.tab == Tab::Chats;
+    let typing = matches!(
+        app.mode,
+        Mode::Search
+            | Mode::Rename { .. }
+            | Mode::Move { .. }
+            | Mode::Ask { .. }
+            | Mode::Confirm { .. }
+            | Mode::Jump { .. }
+            | Mode::Label { .. }
+    ) && app.tab == Tab::Chats;
     if !typing {
         if k.code == KeyCode::Char('?') {
             app.help = Some(Help::default());
@@ -1065,7 +1299,10 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
             }
             return Ok(None);
         }
-        let pos = TABS.iter().position(|(t, _)| *t == group(app.tab)).unwrap_or(0);
+        let pos = TABS
+            .iter()
+            .position(|(t, _)| *t == group(app.tab))
+            .unwrap_or(0);
         let next = match k.code {
             KeyCode::Tab => Some(TABS[(pos + 1) % TABS.len()].0),
             KeyCode::BackTab => Some(TABS[(pos + TABS.len() - 1) % TABS.len()].0),
@@ -1106,7 +1343,8 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 KeyCode::Char('q') | KeyCode::Esc => set_tab(c, app, Tab::Chats),
                 KeyCode::Char('R') => {
                     start_machine_check(app);
-                    app.machines.lines = machine_lines(&machines::cached(c).unwrap_or_default(), true);
+                    app.machines.lines =
+                        machine_lines(&machines::cached(c).unwrap_or_default(), true);
                 }
                 _ => page_key(&mut app.machines, k, app.view_h),
             }
@@ -1144,7 +1382,8 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                     match app.inbox_items.get(app.inbox.sel) {
                         Some(InboxItem::Alarm(a)) => {
                             alarms::ack(c, Some(a.id))?;
-                            app.status = format!("alarm #{} acknowledged (did you rotate it?)", a.id);
+                            app.status =
+                                format!("alarm #{} acknowledged (did you rotate it?)", a.id);
                         }
                         Some(InboxItem::Todo(t)) => {
                             todos::set_state(c, &t.key, "dismissed")?;
@@ -1173,11 +1412,14 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                         let (tx, rx) = mpsc::channel();
                         let db = app.db_path.clone();
                         std::thread::spawn(move || {
-                            let r = db::open(&db).and_then(|c| todos::refresh(&c, 7)).map_err(|e| format!("{e:#}"));
+                            let r = db::open(&db)
+                                .and_then(|c| todos::refresh(&c, 7))
+                                .map_err(|e| format!("{e:#}"));
                             let _ = tx.send(r);
                         });
                         app.todos_busy = Some(rx);
-                        app.status = "looking for follow-ups in the last 7 days (Claude haiku)…".into();
+                        app.status =
+                            "looking for follow-ups in the last 7 days (Claude haiku)…".into();
                     }
                 }
                 KeyCode::Enter => {
@@ -1246,8 +1488,16 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 app.mode = Mode::List;
                 app.status = match crate::set_labels(c, &r, &ls) {
                     Ok(()) => {
-                        let shown: Vec<String> = ls.iter().filter_map(|l| db::clean_label(l)).map(|l| format!("#{l}")).collect();
-                        if shown.is_empty() { format!("\"{}\" has no labels now", r.display_title()) } else { format!("\"{}\" {}", r.display_title(), shown.join(" ")) }
+                        let shown: Vec<String> = ls
+                            .iter()
+                            .filter_map(|l| db::clean_label(l))
+                            .map(|l| format!("#{l}"))
+                            .collect();
+                        if shown.is_empty() {
+                            format!("\"{}\" has no labels now", r.display_title())
+                        } else {
+                            format!("\"{}\" {}", r.display_title(), shown.join(" "))
+                        }
                     }
                     Err(e) => format!("not changed: {e:#}"),
                 };
@@ -1260,13 +1510,20 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
             KeyCode::Backspace => {
                 buf.pop();
             }
-            KeyCode::Char(ch) if !ctrl && (ch.is_ascii_digit() || ch == '/' || ch == '.' || ch == '-') => buf.push(ch),
+            KeyCode::Char(ch)
+                if !ctrl && (ch.is_ascii_digit() || ch == '/' || ch == '.' || ch == '-') =>
+            {
+                buf.push(ch)
+            }
             KeyCode::Enter => {
                 let typed = buf.clone();
                 app.mode = Mode::List;
                 match parse_day(&typed, chrono::Local::now().date_naive()) {
                     Some(d) => jump_to_day(app, d),
-                    None => app.status = format!("\"{typed}\" is not a date: type 01/12/2026, 01/12 or 1"),
+                    None => {
+                        app.status =
+                            format!("\"{typed}\" is not a date: type 01/12/2026, 01/12 or 1")
+                    }
                 }
             }
             _ => {}
@@ -1280,34 +1537,39 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 app.mode = Mode::List;
             }
         },
-        Mode::Ask { buf } => match k.code {
-            KeyCode::Esc => app.mode = Mode::List,
-            KeyCode::Backspace => {
-                buf.pop();
-            }
-            KeyCode::Char('u') if ctrl => buf.clear(),
-            KeyCode::Char(ch) if !ctrl => buf.push(ch),
-            KeyCode::Enter => {
-                let q = buf.trim().to_string();
-                if q.is_empty() {
-                    app.mode = Mode::List;
-                    return Ok(None);
+        Mode::Ask { buf } => {
+            match k.code {
+                KeyCode::Esc => app.mode = Mode::List,
+                KeyCode::Backspace => {
+                    buf.pop();
                 }
-                let (tx, rx) = mpsc::channel();
-                let db = app.db_path.clone();
-                let q2 = q.clone();
-                std::thread::spawn(move || {
-                    let r = db::open(&db).and_then(|c| ask::ask(&c, &q2)).map(|a| ask::lines(&a)).map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(r);
-                });
-                app.ask_busy = Some(rx);
-                app.mode = Mode::Answer {
+                KeyCode::Char('u') if ctrl => buf.clear(),
+                KeyCode::Char(ch) if !ctrl => buf.push(ch),
+                KeyCode::Enter => {
+                    let q = buf.trim().to_string();
+                    if q.is_empty() {
+                        app.mode = Mode::List;
+                        return Ok(None);
+                    }
+                    let (tx, rx) = mpsc::channel();
+                    let db = app.db_path.clone();
+                    let q2 = q.clone();
+                    std::thread::spawn(move || {
+                        let r = db::open(&db)
+                            .and_then(|c| ask::ask(&c, &q2))
+                            .map(|a| ask::lines(&a))
+                            .map_err(|e| format!("{e:#}"));
+                        let _ = tx.send(r);
+                    });
+                    app.ask_busy = Some(rx);
+                    app.mode = Mode::Answer {
                     question: q,
                     page: Page { lines: vec![Line::from("asking Claude (sonnet) about the best matching chats… (10-60 s)").dim()], scroll: 0 },
                 };
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         Mode::Answer { page, .. } => match k.code {
             KeyCode::Char('q') | KeyCode::Esc => app.mode = Mode::List,
             KeyCode::Char('a') => app.mode = Mode::Ask { buf: String::new() },
@@ -1353,13 +1615,23 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                     }
                     // default folder: the chat's own, unless we know it is gone there
                     let gone = to == row.machine && row.folder_missing();
-                    *buf = if gone || row.project.is_empty() { "~".into() } else { row.project.clone() };
+                    *buf = if gone || row.project.is_empty() {
+                        "~".into()
+                    } else {
+                        row.project.clone()
+                    };
                     *stage = MoveStage::Dir { to };
                 }
                 MoveStage::Dir { to } => {
                     let d = buf.trim();
                     // unchanged default = "its own folder if it exists there, else home"
-                    let dir = (d != row.project).then(|| if d.is_empty() { "~".to_string() } else { d.to_string() });
+                    let dir = (d != row.project).then(|| {
+                        if d.is_empty() {
+                            "~".to_string()
+                        } else {
+                            d.to_string()
+                        }
+                    });
                     return Ok(Some(Outcome::Move(row.clone(), to.clone(), dir)));
                 }
             },
@@ -1389,7 +1661,9 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 KeyCode::Enter | KeyCode::Char('y') => {
                     if let Some(s) = app.snips.get(app.snippets.sel) {
                         app.status = match snippets::copy(&s.cmd) {
-                            Ok(how) => format!("copied with {how}: {}", s.cmd.lines().next().unwrap_or("")),
+                            Ok(how) => {
+                                format!("copied with {how}: {}", s.cmd.lines().next().unwrap_or(""))
+                            }
                             Err(e) => format!("could not copy: {e:#}"),
                         };
                     }
@@ -1480,7 +1754,11 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                     if let Some(r) = selected(app) {
                         let pin = !r.pinned;
                         app.status = match crate::set_pinned(c, &r, pin) {
-                            Ok(()) => format!("{} \"{}\"", if pin { "pinned" } else { "unpinned" }, r.display_title()),
+                            Ok(()) => format!(
+                                "{} \"{}\"",
+                                if pin { "pinned" } else { "unpinned" },
+                                r.display_title()
+                            ),
                             Err(e) => format!("not changed: {e:#}"),
                         };
                         app.reload = Some(true);
@@ -1496,8 +1774,15 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 KeyCode::Char('d') => app.mode = Mode::Jump { buf: String::new() },
                 KeyCode::Char('l') => {
                     if let Some(r) = selected(app) {
-                        let buf = if r.labels.is_empty() { String::new() } else { format!("{} ", r.labels.join(" ")) };
-                        app.mode = Mode::Label { row: Box::new(r), buf };
+                        let buf = if r.labels.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{} ", r.labels.join(" "))
+                        };
+                        app.mode = Mode::Label {
+                            row: Box::new(r),
+                            buf,
+                        };
                     }
                 }
                 KeyCode::Char('L') => {
@@ -1515,14 +1800,23 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                     app.status = format!("sorted {}", app.sort.label());
                     let keep = selected(app).map(|r| r.id);
                     app.rebuild_items();
-                    app.sel = keep.and_then(|id| app.rows.iter().position(|r| r.id == id)).or((!app.rows.is_empty()).then_some(0));
+                    app.sel = keep
+                        .and_then(|id| app.rows.iter().position(|r| r.id == id))
+                        .or((!app.rows.is_empty()).then_some(0));
                     app.offset = 0;
                 }
                 KeyCode::Char('v') => {
                     app.preview_on = !app.preview_on;
                     let v = if app.preview_on { "on" } else { "off" };
                     app.status = match resume::set_config("preview", v) {
-                        Ok(()) => format!("preview {v}{}", if app.preview_on { " (shows in windows 150+ columns wide)" } else { "" }),
+                        Ok(()) => format!(
+                            "preview {v}{}",
+                            if app.preview_on {
+                                " (shows in windows 150+ columns wide)"
+                            } else {
+                                ""
+                            }
+                        ),
                         Err(e) => format!("preview {v} (not saved: {e})"),
                     };
                     // the list gets the width back (or gives it up)
@@ -1554,7 +1848,10 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                 KeyCode::Char('n') => {
                     if let Some(r) = selected(app) {
                         let buf = r.display_title().to_string();
-                        app.mode = Mode::Rename { row: Box::new(r), buf };
+                        app.mode = Mode::Rename {
+                            row: Box::new(r),
+                            buf,
+                        };
                     }
                 }
                 KeyCode::Char('m') => {
@@ -1571,8 +1868,14 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
                     if let Some(r) = selected(app) {
                         let msgs = db::messages(c, r.id)?;
                         let goto_msg = first_hit(&msgs, &app.parsed().words.join(" "));
-                        app.mode =
-                            Mode::Reader(Box::new(Reader { row: r, msgs, expand: false, scroll: 0, goto_msg, cache: None }));
+                        app.mode = Mode::Reader(Box::new(Reader {
+                            row: r,
+                            msgs,
+                            expand: false,
+                            scroll: 0,
+                            goto_msg,
+                            cache: None,
+                        }));
                     }
                 }
                 _ => {}
@@ -1618,11 +1921,19 @@ fn key(c: &Connection, app: &mut App, k: KeyEvent) -> Result<Option<Outcome>> {
 }
 
 fn is_hidden(c: &Connection, id: i64) -> bool {
-    c.query_row("SELECT hidden FROM sessions WHERE id=?1", [id], |r| r.get::<_, i64>(0)).map(|h| h != 0).unwrap_or(false)
+    c.query_row("SELECT hidden FROM sessions WHERE id=?1", [id], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|h| h != 0)
+    .unwrap_or(false)
 }
 
 fn scroll_by(r: &mut Reader, d: i64, view_h: usize) {
-    let max = r.cache.as_ref().map(|w| w.lines.len().saturating_sub(view_h)).unwrap_or(0);
+    let max = r
+        .cache
+        .as_ref()
+        .map(|w| w.lines.len().saturating_sub(view_h))
+        .unwrap_or(0);
     r.scroll = (r.scroll.min(max) as i64 + d).clamp(0, max as i64) as usize;
 }
 
@@ -1646,7 +1957,11 @@ fn refresh(c: &Connection, app: &mut App, keep_sel: bool) {
     app.searcher.busy = false;
     app.rows = db::sessions_q(c, &app.parsed(), app.filter()).unwrap_or_default();
     app.rebuild_items();
-    let sel = if keep_sel { prev.min(app.rows.len().saturating_sub(1)) } else { 0 };
+    let sel = if keep_sel {
+        prev.min(app.rows.len().saturating_sub(1))
+    } else {
+        0
+    };
     app.sel = (!app.rows.is_empty()).then_some(sel);
     if !keep_sel {
         app.offset = 0;
@@ -1687,8 +2002,14 @@ fn jump_to_day(app: &mut App, d: chrono::NaiveDate) {
     let label = d.format("%d/%m/%Y");
     let day = |r: &SessionRow| when::day(&r.ended);
     let hit = match app.sort {
-        Sort::Newest => app.rows.iter().position(|r| !r.pinned && day(r).is_some_and(|x| x <= d)),
-        Sort::Oldest => app.rows.iter().position(|r| !r.pinned && day(r).is_some_and(|x| x >= d)),
+        Sort::Newest => app
+            .rows
+            .iter()
+            .position(|r| !r.pinned && day(r).is_some_and(|x| x <= d)),
+        Sort::Oldest => app
+            .rows
+            .iter()
+            .position(|r| !r.pinned && day(r).is_some_and(|x| x >= d)),
         Sort::Messages => app.rows.iter().position(|r| day(r) == Some(d)),
     };
     match hit {
@@ -1696,7 +2017,11 @@ fn jump_to_day(app: &mut App, d: chrono::NaiveDate) {
             let exact = app.rows.get(i).and_then(day) == Some(d);
             app.sel = Some(i);
             app.offset = i.saturating_sub(1);
-            app.status = if exact { format!("{label}") } else { format!("no chats on {label}: the nearest day instead") };
+            app.status = if exact {
+                format!("{label}")
+            } else {
+                format!("no chats on {label}: the nearest day instead")
+            };
         }
         None => app.status = format!("no chats on or near {label}"),
     }
@@ -1720,7 +2045,9 @@ else echo "no chat-sync there" >&2; exit 3; fi"#;
         let r = match carry::sh_on(&p, SYNC, Vec::new(), Duration::from_secs(900)) {
             Ok(o) if o.code == 0 => Ok(()),
             Ok(o) if o.code == 3 => Err(format!("{p} has no chat-sync")),
-            Ok(_) => Err(format!("a machine was skipped or failed (on {p}: journalctl --user -u chat-sync)")),
+            Ok(_) => Err(format!(
+                "a machine was skipped or failed (on {p}: journalctl --user -u chat-sync)"
+            )),
             Err(e) => Err(format!("{p} not reached: {e:#}")),
         };
         let _ = tx.send(r);
@@ -1731,19 +2058,30 @@ else echo "no chat-sync there" >&2; exit 3; fi"#;
 
 /// "synced 4 min ago" for the list title.
 fn synced_label(at: Option<&str>) -> String {
-    let Some(t) = at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) else { return String::new() };
-    let mins = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes().max(0);
+    let Some(t) = at.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) else {
+        return String::new();
+    };
+    let mins = (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
+        .num_minutes()
+        .max(0);
     match mins {
         0 => " · synced just now".into(),
         1..=59 => format!(" · synced {mins} min ago"),
         60..=1439 => format!(" · synced {} h ago", mins / 60),
-        _ => format!(" · synced {}", t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M")),
+        _ => format!(
+            " · synced {}",
+            t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M")
+        ),
     }
 }
 
 /// The first message containing the first search word.
 fn first_hit(msgs: &[MsgRow], q: &str) -> Option<usize> {
-    let w = q.split_whitespace().next()?.trim_end_matches('*').to_lowercase();
+    let w = q
+        .split_whitespace()
+        .next()?
+        .trim_end_matches('*')
+        .to_lowercase();
     msgs.iter().position(|m| m.text.to_lowercase().contains(&w))
 }
 
@@ -1756,7 +2094,13 @@ fn visible(items: &[ListItem], sel: usize, offset: &mut usize, h: usize) -> std:
 }
 
 /// `visible` for rows of any height (the chat list adds a day line to some rows).
-fn visible_by(len: usize, height: impl Fn(usize) -> usize, sel: usize, offset: &mut usize, h: usize) -> std::ops::Range<usize> {
+fn visible_by(
+    len: usize,
+    height: impl Fn(usize) -> usize,
+    sel: usize,
+    offset: &mut usize,
+    h: usize,
+) -> std::ops::Range<usize> {
     let h = h.max(1);
     let height = &height;
     let fits = |off: usize| sel >= off && (off..=sel).map(height).sum::<usize>() <= h;
@@ -1800,7 +2144,11 @@ fn draw_pick(f: &mut Frame, area: Rect, p: &mut Pick, title: Line<'static>, empt
     };
     let list = List::new(shown)
         .block(bordered(title))
-        .highlight_style(Style::new().bg(Color::DarkGray).add_modifier(Modifier::BOLD))
+        .highlight_style(
+            Style::new()
+                .bg(Color::DarkGray)
+                .add_modifier(Modifier::BOLD),
+        )
         .highlight_symbol("▌");
     f.render_stateful_widget(list, area, &mut state);
 }
@@ -1810,14 +2158,23 @@ fn tab_bar(active: Tab, right: String, alarms: i64) -> Line<'static> {
     for (i, (t, name)) in TABS.iter().enumerate() {
         let label = format!(" {} {name} ", i + 1);
         spans.push(if *t == group(active) {
-            Span::styled(label, Style::new().fg(BASE).bg(MAUVE).add_modifier(Modifier::BOLD))
+            Span::styled(
+                label,
+                Style::new().fg(BASE).bg(MAUVE).add_modifier(Modifier::BOLD),
+            )
         } else {
             Span::styled(label, Style::new().fg(MUTED))
         });
         spans.push(Span::raw(" "));
     }
     if alarms > 0 {
-        spans.push(Span::styled(format!(" ⚠ {alarms} secret alarm{} (2 Inbox) ", if alarms == 1 { "" } else { "s" }), Style::new().fg(Color::White).bg(Color::Red).bold()));
+        spans.push(Span::styled(
+            format!(
+                " ⚠ {alarms} secret alarm{} (2 Inbox) ",
+                if alarms == 1 { "" } else { "s" }
+            ),
+            Style::new().fg(Color::White).bg(Color::Red).bold(),
+        ));
         spans.push(Span::raw(" "));
     }
     spans.push(Span::styled(right, Style::new().fg(MUTED)));
@@ -1825,12 +2182,19 @@ fn tab_bar(active: Tab, right: String, alarms: i64) -> Line<'static> {
 }
 
 fn bordered(title: Line<'static>) -> Block<'static> {
-    Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(MUTED)).title(title)
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(MUTED))
+        .title(title)
 }
 
 fn draw(f: &mut Frame, app: &mut App) {
-    let [top, main, bar] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
+    let [top, main, bar] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
     app.view_h = main.height.saturating_sub(2).max(1) as usize;
     let right = match app.tab {
         Tab::Machines if app.machines_busy.is_some() => "checking machines…".to_string(),
@@ -1841,23 +2205,74 @@ fn draw(f: &mut Frame, app: &mut App) {
     let hints = app.hints;
     match app.tab {
         Tab::Stats => {
-            draw_page(f, main, &mut app.stats, views_title(Tab::Stats, "tokens from the chat files"));
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k scroll · R re-read · Tab/1-3 tabs · Esc back · q quit", hints);
+            draw_page(
+                f,
+                main,
+                &mut app.stats,
+                views_title(Tab::Stats, "tokens from the chat files"),
+            );
+            bar_text(
+                f,
+                bar,
+                &app.status,
+                " ? help · ←/→ views · j/k scroll · R re-read · Tab/1-3 tabs · Esc back · q quit",
+                hints,
+            );
         }
         Tab::Machines => {
-            draw_page(f, main, &mut app.machines, views_title(Tab::Machines, "agent CLIs on each machine"));
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · R check again · j/k scroll · Tab/1-3 tabs · Esc back · q quit", hints);
+            draw_page(
+                f,
+                main,
+                &mut app.machines,
+                views_title(Tab::Machines, "agent CLIs on each machine"),
+            );
+            bar_text(
+                f,
+                bar,
+                &app.status,
+                " ? help · ←/→ views · R check again · j/k scroll · Tab/1-3 tabs · Esc back · q quit",
+                hints,
+            );
         }
         Tab::Timeline => {
-            let title = views_title(Tab::Timeline, &format!("{} days · Enter: that day's chats", app.days.len()));
+            let title = views_title(
+                Tab::Timeline,
+                &format!("{} days · Enter: that day's chats", app.days.len()),
+            );
             draw_pick(f, main, &mut app.timeline, title, "no days yet");
-            bar_text(f, bar, &app.status, " ? help · ←/→ views · j/k day · Enter that day's chats · R re-read · Esc back · q quit", hints);
+            bar_text(
+                f,
+                bar,
+                &app.status,
+                " ? help · ←/→ views · j/k day · Enter that day's chats · R re-read · Esc back · q quit",
+                hints,
+            );
         }
         Tab::Inbox => {
-            let n_alarm = app.inbox_items.iter().filter(|i| matches!(i, InboxItem::Alarm(_))).count();
-            let title = format!(" Inbox · {} secret alarms · {} ideas ", n_alarm, app.inbox_items.len() - n_alarm);
-            draw_pick(f, main, &mut app.inbox, Line::from(title), "empty · R looks for follow-ups in the last 7 days");
-            bar_text(f, bar, &app.status, " ? help · a add idea to TickTick · x dismiss / acknowledge · Enter open chat · R find ideas · Esc back · q quit", hints);
+            let n_alarm = app
+                .inbox_items
+                .iter()
+                .filter(|i| matches!(i, InboxItem::Alarm(_)))
+                .count();
+            let title = format!(
+                " Inbox · {} secret alarms · {} ideas ",
+                n_alarm,
+                app.inbox_items.len() - n_alarm
+            );
+            draw_pick(
+                f,
+                main,
+                &mut app.inbox,
+                Line::from(title),
+                "empty · R looks for follow-ups in the last 7 days",
+            );
+            bar_text(
+                f,
+                bar,
+                &app.status,
+                " ? help · a add idea to TickTick · x dismiss / acknowledge · Enter open chat · R find ideas · Esc back · q quit",
+                hints,
+            );
         }
         Tab::Chats => draw_chats(f, main, bar, app),
     }
@@ -1897,7 +2312,9 @@ fn load_preview(c: &Connection, app: &mut App) {
     if app.preview.as_ref().is_some_and(|p| p.id == id) {
         return;
     }
-    app.preview = db::preview_messages(c, id, PREVIEW_FIRST, PREVIEW_LAST).ok().map(|(msgs, n)| Preview { id, msgs, n });
+    app.preview = db::preview_messages(c, id, PREVIEW_FIRST, PREVIEW_LAST)
+        .ok()
+        .map(|(msgs, n)| Preview { id, msgs, n });
 }
 
 fn draw_preview(f: &mut Frame, area: Rect, app: &App) {
@@ -1912,7 +2329,13 @@ fn draw_preview(f: &mut Frame, area: Rect, app: &App) {
             for (i, m) in p.msgs.iter().enumerate() {
                 if i == PREVIEW_FIRST && p.n > PREVIEW_FIRST + PREVIEW_LAST {
                     let skipped = p.n - PREVIEW_FIRST - PREVIEW_LAST;
-                    lines.push(Line::from(Span::styled(format!("  ⋯ {skipped} more messages ⋯"), Style::new().fg(Color::DarkGray))).alignment(Alignment::Center));
+                    lines.push(
+                        Line::from(Span::styled(
+                            format!("  ⋯ {skipped} more messages ⋯"),
+                            Style::new().fg(Color::DarkGray),
+                        ))
+                        .alignment(Alignment::Center),
+                    );
                     lines.push(Line::default());
                 }
                 let mut ml = Vec::new();
@@ -1921,7 +2344,10 @@ fn draw_preview(f: &mut Frame, area: Rect, app: &App) {
                 }
                 if ml.len() > per_msg {
                     ml.truncate(per_msg);
-                    ml.push(Line::from(Span::styled("  …", Style::new().fg(Color::DarkGray))));
+                    ml.push(Line::from(Span::styled(
+                        "  …",
+                        Style::new().fg(Color::DarkGray),
+                    )));
                 }
                 lines.extend(ml);
                 lines.push(Line::default());
@@ -1935,36 +2361,67 @@ fn draw_preview(f: &mut Frame, area: Rect, app: &App) {
     if lines.len() > h && h > 4 {
         let keep_end = h / 2;
         let mut out: Vec<Line<'static>> = lines[..h - keep_end - 1].to_vec();
-        out.push(Line::from(Span::styled("  ⋯", Style::new().fg(Color::DarkGray))));
+        out.push(Line::from(Span::styled(
+            "  ⋯",
+            Style::new().fg(Color::DarkGray),
+        )));
         out.extend(lines[lines.len() - keep_end..].iter().cloned());
         lines = out;
     }
-    f.render_widget(Paragraph::new(lines).block(bordered(Line::from(" preview "))), area);
+    f.render_widget(
+        Paragraph::new(lines).block(bordered(Line::from(" preview "))),
+        area,
+    );
 }
 
 /// The info box (i): everything about one chat.
 fn draw_info(f: &mut Frame, r: &SessionRow) {
     let area = f.area();
     let label = Style::new().fg(Color::LightBlue);
-    let row = |k: &str, v: String| Line::from(vec![Span::styled(format!("{k:<12}"), label), Span::raw(v)]);
-    let span = match (chrono::DateTime::parse_from_rfc3339(&r.started), chrono::DateTime::parse_from_rfc3339(&r.ended)) {
+    let row = |k: &str, v: String| {
+        Line::from(vec![Span::styled(format!("{k:<12}"), label), Span::raw(v)])
+    };
+    let span = match (
+        chrono::DateTime::parse_from_rfc3339(&r.started),
+        chrono::DateTime::parse_from_rfc3339(&r.ended),
+    ) {
         (Ok(a), Ok(b)) => {
             let m = (b - a).num_minutes().max(0);
-            if m >= 60 * 24 { format!("{}d {}h", m / 1440, m % 1440 / 60) } else { format!("{}h {:02}m", m / 60, m % 60) }
+            if m >= 60 * 24 {
+                format!("{}d {}h", m / 1440, m % 1440 / 60)
+            } else {
+                format!("{}h {:02}m", m / 60, m % 60)
+            }
         }
         _ => "-".into(),
     };
     let mut lines = vec![
-        Line::from(Span::styled(r.display_title().to_string(), Style::new().bold())),
+        Line::from(Span::styled(
+            r.display_title().to_string(),
+            Style::new().bold(),
+        )),
         Line::default(),
         row("tool", r.tool.clone()),
         row("machine", r.machine.clone()),
-        row("folder", r.resolved.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| r.project.clone())),
+        row(
+            "folder",
+            r.resolved
+                .clone()
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| r.project.clone()),
+        ),
         row("started", when::date_time(&r.started)),
         row("ended", when::date_time(&r.ended)),
         row("ran", span),
         row("messages", r.n_msgs.to_string()),
-        row("tokens", if r.tokens > 0 { stats::human(r.tokens) } else { "-".into() }),
+        row(
+            "tokens",
+            if r.tokens > 0 {
+                stats::human(r.tokens)
+            } else {
+                "-".into()
+            },
+        ),
     ];
     if let Some((m, d)) = &r.moved {
         lines.push(row("moved to", format!("{m}:{d}")));
@@ -1973,7 +2430,10 @@ fn draw_info(f: &mut Frame, r: &SessionRow) {
         lines.push(row("started on", o.clone()));
     }
     if r.folder_missing() {
-        lines.push(Line::from(Span::styled("folder is gone on its machine", Style::new().fg(MISSING))));
+        lines.push(Line::from(Span::styled(
+            "folder is gone on its machine",
+            Style::new().fg(MISSING),
+        )));
     }
     let mut flags = Vec::new();
     if r.pinned {
@@ -1990,17 +2450,30 @@ fn draw_info(f: &mut Frame, r: &SessionRow) {
     }
     lines.push(row("chat id", r.uid.clone()));
     lines.push(Line::default());
-    lines.push(Line::from(Span::styled("any key closes", Style::new().fg(MUTED))));
+    lines.push(Line::from(Span::styled(
+        "any key closes",
+        Style::new().fg(MUTED),
+    )));
     let w = area.width.saturating_sub(4).min(100);
     let h = (lines.len() as u16 + 4).min(area.height);
-    let rect = Rect { x: area.x + area.width.saturating_sub(w) / 2, y: area.y + area.height.saturating_sub(h) / 2, width: w, height: h };
+    let rect = Rect {
+        x: area.x + area.width.saturating_sub(w) / 2,
+        y: area.y + area.height.saturating_sub(h) / 2,
+        width: w,
+        height: h,
+    };
     f.render_widget(ratatui::widgets::Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(MAUVE))
         .title(" info ")
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
-    f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).block(block), rect);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(block),
+        rect,
+    );
 }
 
 /// The item after `cur` in `list`, and after the last one: None (= all).
@@ -2031,7 +2504,10 @@ fn views_title(active: Tab, extra: &str) -> Line<'static> {
             spans.push(Span::styled("│", Style::new().fg(MUTED)));
         }
         spans.push(if *t == active {
-            Span::styled(format!(" {name} "), Style::new().fg(BASE).bg(MAUVE).add_modifier(Modifier::BOLD))
+            Span::styled(
+                format!(" {name} "),
+                Style::new().fg(BASE).bg(MAUVE).add_modifier(Modifier::BOLD),
+            )
         } else {
             Span::styled(format!(" {name} "), Style::new().fg(MUTED))
         });
@@ -2054,27 +2530,47 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
     let hints = app.hints;
     let cmd = app.cmd_scope();
     if let Mode::Answer { question, page } = &mut app.mode {
-        let busy = if app.ask_busy.is_some() { " · asking…" } else { "" };
+        let busy = if app.ask_busy.is_some() {
+            " · asking…"
+        } else {
+            ""
+        };
         let title = format!(" ask: {question}{busy} ");
         let h = main.height.saturating_sub(2) as usize;
         let w = main.width.saturating_sub(2).max(10) as usize;
         // wrap the answer to the width once per frame (it is short)
         let mut lines = Vec::new();
         for l in &page.lines {
-            let segs: Vec<Seg> = l.spans.iter().map(|s| (s.style, s.content.to_string())).collect();
+            let segs: Vec<Seg> = l
+                .spans
+                .iter()
+                .map(|s| (s.style, s.content.to_string()))
+                .collect();
             wrap_line(&segs, w, &mut lines);
         }
         let max = lines.len().saturating_sub(h);
         page.scroll = page.scroll.min(max);
         let end = (page.scroll + h).min(lines.len());
-        f.render_widget(Paragraph::new(lines[page.scroll..end].to_vec()).block(bordered(Line::from(title))), main);
-        bar_text(f, bar, &app.status, " j/k scroll · a ask again · Esc back · q quit (sb resume N / numbers in the list)", hints);
+        f.render_widget(
+            Paragraph::new(lines[page.scroll..end].to_vec()).block(bordered(Line::from(title))),
+            main,
+        );
+        bar_text(
+            f,
+            bar,
+            &app.status,
+            " j/k scroll · a ask again · Esc back · q quit (sb resume N / numbers in the list)",
+            hints,
+        );
         return;
     }
     match &mut app.mode {
         Mode::Reader(r) => {
             let width = main.width.saturating_sub(2);
-            if r.cache.as_ref().is_none_or(|w| w.width != width || w.expand != r.expand) {
+            if r.cache
+                .as_ref()
+                .is_none_or(|w| w.width != width || w.expand != r.expand)
+            {
                 // keep the reader on the same message when the width changes
                 if r.goto_msg.is_none() {
                     r.goto_msg = r.cache.as_ref().map(|w| msg_at(&w.msg_start, r.scroll));
@@ -2089,7 +2585,11 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
             r.scroll = r.scroll.min(max);
             let end = (r.scroll + view_h).min(w.lines.len());
             let pct = (r.scroll * 100).checked_div(max).unwrap_or(100);
-            let tokens = if r.row.tokens > 0 { format!(" · {} tokens", stats::human(r.row.tokens)) } else { String::new() };
+            let tokens = if r.row.tokens > 0 {
+                format!(" · {} tokens", stats::human(r.row.tokens))
+            } else {
+                String::new()
+            };
             let mut title = vec![Span::raw(format!(
                 " {} · {} {} · {} messages{tokens} · {pct}% ",
                 r.row.display_title(),
@@ -2098,20 +2598,43 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
                 r.msgs.len()
             ))];
             if r.row.folder_missing() {
-                title.push(Span::styled(format!("✗ folder gone: {} ", r.row.project), Style::new().fg(MISSING)));
+                title.push(Span::styled(
+                    format!("✗ folder gone: {} ", r.row.project),
+                    Style::new().fg(MISSING),
+                ));
             }
-            let p = Paragraph::new(w.lines[r.scroll..end].to_vec()).block(bordered(Line::from(title)));
+            let p =
+                Paragraph::new(w.lines[r.scroll..end].to_vec()).block(bordered(Line::from(title)));
             f.render_widget(p, main);
-            bar_text(f, bar, &app.status, " ? help · j/k scroll · space/b page · t tool calls · r resume · m continue on… · e export · Esc back · q quit", hints);
+            bar_text(
+                f,
+                bar,
+                &app.status,
+                " ? help · j/k scroll · space/b page · t tool calls · r resume · m continue on… · e export · Esc back · q quit",
+                hints,
+            );
         }
         _ if cmd => {
             let q = app.parsed();
             let title = if q.words.is_empty() {
-                format!(" commands · {} from past chats · ok first, newest first ", app.snips.len())
+                format!(
+                    " commands · {} from past chats · ok first, newest first ",
+                    app.snips.len()
+                )
             } else {
-                format!(" commands with \"{}\" · {} ", q.words.join(" "), app.snips.len())
+                format!(
+                    " commands with \"{}\" · {} ",
+                    q.words.join(" "),
+                    app.snips.len()
+                )
             };
-            draw_pick(f, main, &mut app.snippets, Line::from(title), "no commands match");
+            draw_pick(
+                f,
+                main,
+                &mut app.snippets,
+                Line::from(title),
+                "no commands match",
+            );
             let help = match &app.mode {
                 Mode::Search => search_prompt(app),
                 _ if !app.status.is_empty() => Line::from(format!(" {}", app.status)).dim(),
@@ -2144,28 +2667,57 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
             if app.sort != Sort::Newest {
                 extra.push(app.sort.label().to_string());
             }
-            let extra = if extra.is_empty() { String::new() } else { format!(" ({})", extra.join(", ")) };
-            let copy = app.replica.as_ref().map(|p| format!(" · copy of {p}'s index")).unwrap_or_default();
-            let busy = if app.searcher.busy || app.searcher.changed.is_some() { " · searching…" } else { "" };
-            let synced = if app.sync_busy.is_some() { " · syncing…".to_string() } else { synced_label(app.synced_at.as_deref()) };
+            let extra = if extra.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", extra.join(", "))
+            };
+            let copy = app
+                .replica
+                .as_ref()
+                .map(|p| format!(" · copy of {p}'s index"))
+                .unwrap_or_default();
+            let busy = if app.searcher.busy || app.searcher.changed.is_some() {
+                " · searching…"
+            } else {
+                ""
+            };
+            let synced = if app.sync_busy.is_some() {
+                " · syncing…".to_string()
+            } else {
+                synced_label(app.synced_at.as_deref())
+            };
             let busy = format!("{synced}{busy}");
             let title = if app.query.is_empty() {
-                format!(" scrollback · {n} {}{extra}{copy}{busy} ", if n == 1 { "chat" } else { "chats" })
+                format!(
+                    " scrollback · {n} {}{extra}{copy}{busy} ",
+                    if n == 1 { "chat" } else { "chats" }
+                )
             } else {
-                format!(" \"{}\" · {n} {}{extra}{copy}{busy} ", app.query, if n == 1 { "chat" } else { "chats" })
+                format!(
+                    " \"{}\" · {n} {}{extra}{copy}{busy} ",
+                    app.query,
+                    if n == 1 { "chat" } else { "chats" }
+                )
             };
             // what sb doctor would warn about, in a few words (sb doctor shows the details)
             let line = if app.health.is_empty() {
                 Line::from(title)
             } else {
-                Line::from(vec![Span::raw(title), Span::raw(format!("⚠ {} ", app.health.join(" · "))).fg(Color::Yellow).bold()])
+                Line::from(vec![
+                    Span::raw(title),
+                    Span::raw(format!("⚠ {} ", app.health.join(" · ")))
+                        .fg(Color::Yellow)
+                        .bold(),
+                ])
             };
             let block = bordered(line);
             // a wide window: the list on the left, the selected chat's first and last messages on the right
             app.wide = app.preview_on && main.width >= PREVIEW_MIN_W;
             let (main, side) = if app.wide {
                 let side_w = (main.width * 2 / 5).min(PREVIEW_MAX_W);
-                let [l, r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(side_w)]).areas(main);
+                let [l, r] = Layout::horizontal([Constraint::Min(0), Constraint::Length(side_w)])
+                    .areas(main);
                 (l, Some(r))
             } else {
                 (main, None)
@@ -2184,9 +2736,17 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
                 Some(sel) if sel < app.items.len() => {
                     let days = &app.row_days;
                     let items = &app.items;
-                    let height = |i: usize| items[i].height().max(1) + usize::from(days.get(i).is_some_and(|d| d.1));
+                    let height = |i: usize| {
+                        items[i].height().max(1) + usize::from(days.get(i).is_some_and(|d| d.1))
+                    };
                     // one line kept free: the top always says which day the first row is from
-                    let range = visible_by(items.len(), height, sel, &mut app.offset, view_h.saturating_sub(1));
+                    let range = visible_by(
+                        items.len(),
+                        height,
+                        sel,
+                        &mut app.offset,
+                        view_h.saturating_sub(1),
+                    );
                     let w = list_w as usize;
                     let mut shown = Vec::new();
                     for i in range {
@@ -2206,7 +2766,11 @@ fn draw_chats(f: &mut Frame, main: Rect, bar: Rect, app: &mut App) {
             };
             let list = List::new(shown)
                 .block(block)
-                .highlight_style(Style::new().bg(Color::DarkGray).add_modifier(Modifier::BOLD))
+                .highlight_style(
+                    Style::new()
+                        .bg(Color::DarkGray)
+                        .add_modifier(Modifier::BOLD),
+                )
                 .highlight_symbol("▌");
             f.render_stateful_widget(list, main, &mut state);
             let help = match &app.mode {
@@ -2365,7 +2929,13 @@ const TITLE_MIN: usize = 20;
 fn row_notes(r: &SessionRow) -> String {
     let mut n = Vec::new();
     if !r.labels.is_empty() {
-        n.push(r.labels.iter().map(|l| format!("#{l}")).collect::<Vec<_>>().join(" "));
+        n.push(
+            r.labels
+                .iter()
+                .map(|l| format!("#{l}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
     }
     if let Some((m, d)) = &r.moved {
         n.push(format!("→ {m}:{d}"));
@@ -2383,7 +2953,10 @@ fn row_notes(r: &SessionRow) -> String {
 fn day_line(label: &str, width: usize) -> Line<'static> {
     let head = format!("  ── {label} ");
     let rest = width.saturating_sub(head.width());
-    Line::from(Span::styled(format!("{head}{}", "─".repeat(rest)), Style::new().fg(Color::DarkGray)))
+    Line::from(Span::styled(
+        format!("{head}{}", "─".repeat(rest)),
+        Style::new().fg(Color::DarkGray),
+    ))
 }
 
 /// Nerd Font folder icon (nf-fa-folder).
@@ -2398,7 +2971,9 @@ fn known_dirs<'a>(projects: impl Iterator<Item = &'a str>) -> HashMap<String, St
         let mut path = p.trim_end_matches('/');
         // stop at top-level folders (/home, /Users): they would swallow the user name
         while path.matches('/').count() >= 2 {
-            let enc = path.trim_start_matches('/').replace(['/', '.', '_', ' '], "-");
+            let enc = path
+                .trim_start_matches('/')
+                .replace(['/', '.', '_', ' '], "-");
             let name = path.rsplit('/').next().unwrap_or("").to_string();
             if !enc.is_empty() && !name.is_empty() {
                 m.entry(enc).or_insert(name);
@@ -2414,8 +2989,16 @@ fn known_dirs<'a>(projects: impl Iterator<Item = &'a str>) -> HashMap<String, St
 /// name without "home-USER-" / "Users-USER-".
 fn short_folder(project: &str, dirs: &HashMap<String, String>) -> String {
     if project.contains('/') {
-        let last = project.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        return if last.is_empty() { "/".into() } else { last.into() };
+        let last = project
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
+        return if last.is_empty() {
+            "/".into()
+        } else {
+            last.into()
+        };
     }
     if project.is_empty() {
         return String::new();
@@ -2426,7 +3009,11 @@ fn short_folder(project: &str, dirs: &HashMap<String, String>) -> String {
     // longest known folder that is a prefix: home-alice-work-notes + "-todo-cli" -> "todo-cli"
     let best = dirs
         .keys()
-        .filter(|k| project.len() > k.len() + 1 && project.starts_with(k.as_str()) && project.as_bytes()[k.len()] == b'-')
+        .filter(|k| {
+            project.len() > k.len() + 1
+                && project.starts_with(k.as_str())
+                && project.as_bytes()[k.len()] == b'-'
+        })
         .max_by_key(|k| k.len());
     if let Some(k) = best {
         return project[k.len() + 1..].to_string();
@@ -2450,7 +3037,9 @@ fn msgs_look(n: i64) -> (String, Style) {
         100..=499 => Style::new(),
         500..=1_999 => Style::new().fg(Color::Yellow),
         2_000..=9_999 => Style::new().fg(Color::LightRed),
-        _ => Style::new().fg(Color::LightRed).add_modifier(Modifier::BOLD),
+        _ => Style::new()
+            .fg(Color::LightRed)
+            .add_modifier(Modifier::BOLD),
     };
     (format!("({})", stats::human(n)), style)
 }
@@ -2460,9 +3049,24 @@ fn sep() -> Span<'static> {
     Span::styled(" │ ", Style::new().fg(Color::DarkGray))
 }
 
-fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: bool, look: &Look, notes: &str) -> ListItem<'static> {
+fn row_item(
+    i: usize,
+    num_w: usize,
+    r: &SessionRow,
+    show_tokens: bool,
+    newest: bool,
+    look: &Look,
+    notes: &str,
+) -> ListItem<'static> {
     // the date is on the day line above; the row shows the time (pinned ones: their date)
-    let date = if r.pinned || look.dated { when::date_time(&r.ended).get(..10).unwrap_or("").to_string() } else { when::time(&r.ended) };
+    let date = if r.pinned || look.dated {
+        when::date_time(&r.ended)
+            .get(..10)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        when::time(&r.ended)
+    };
     let tw = look.time_w;
     let date_style = if newest {
         Style::new().fg(Color::LightGreen).bold()
@@ -2479,13 +3083,25 @@ fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: b
     // a red ! where the folder icon goes: this chat had a secret and isn't scrubbed yet (X)
     let secret = !r.scrubbed && look.alarms.contains(&r.uid);
     let (mark, project_style) = if secret {
-        (Span::styled(format!("!{gap}"), Style::new().fg(Color::Red).bold()), Style::new().add_modifier(Modifier::DIM))
+        (
+            Span::styled(format!("!{gap}"), Style::new().fg(Color::Red).bold()),
+            Style::new().add_modifier(Modifier::DIM),
+        )
     } else if r.folder_missing() {
-        (Span::styled(format!("✗{gap}"), Style::new().fg(MISSING).bold()), Style::new().fg(MISSING))
+        (
+            Span::styled(format!("✗{gap}"), Style::new().fg(MISSING).bold()),
+            Style::new().fg(MISSING),
+        )
     } else if look.icons && !project.is_empty() {
-        (Span::styled(format!("{FOLDER_ICON}{gap}"), Style::new().fg(Color::Blue)), Style::new().add_modifier(Modifier::DIM))
+        (
+            Span::styled(format!("{FOLDER_ICON}{gap}"), Style::new().fg(Color::Blue)),
+            Style::new().add_modifier(Modifier::DIM),
+        )
     } else {
-        (Span::raw(format!(" {gap}")), Style::new().add_modifier(Modifier::DIM))
+        (
+            Span::raw(format!(" {gap}")),
+            Style::new().add_modifier(Modifier::DIM),
+        )
     };
     let tool_color = match r.tool.as_str() {
         "claude" => Color::LightRed,
@@ -2493,7 +3109,11 @@ fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: b
         _ => Color::LightBlue,
     };
     let title_text = fit(r.display_title(), look.title_w);
-    let title_style = if r.custom_title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+    let title_style = if r
+        .custom_title
+        .as_deref()
+        .is_some_and(|t| !t.trim().is_empty())
+    {
         Style::new().add_modifier(Modifier::BOLD)
     } else {
         Style::new()
@@ -2515,14 +3135,16 @@ fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: b
         sep(),
     ];
     if show_tokens {
-        let t = if r.tokens > 0 { stats::human(r.tokens) } else if r.tool == "cursor" { "n/a".into() } else { "-".into() };
+        let t = if r.tokens > 0 {
+            stats::human(r.tokens)
+        } else if r.tool == "cursor" {
+            "n/a".into()
+        } else {
+            "-".into()
+        };
         spans.push(Span::raw(format!("{t:>7}  ")).fg(Color::Yellow));
     }
-    spans.extend([
-        mark,
-        Span::styled(fit(&project, 18), project_style),
-        sep(),
-    ]);
+    spans.extend([mark, Span::styled(fit(&project, 18), project_style), sep()]);
     spans.extend(title);
     let (count, count_style) = msgs_look(r.n_msgs);
     spans.push(sep());
@@ -2533,7 +3155,10 @@ fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: b
         } else {
             Style::new().fg(Color::Cyan).add_modifier(Modifier::DIM)
         };
-        spans.push(Span::styled(format!("  {}", fit(notes, look.notes_w)), style));
+        spans.push(Span::styled(
+            format!("  {}", fit(notes, look.notes_w)),
+            style,
+        ));
     }
     let mut lines = vec![Line::from(spans)];
     if let Some(s) = &r.snippet {
@@ -2545,28 +3170,43 @@ fn row_item(i: usize, num_w: usize, r: &SessionRow, show_tokens: bool, newest: b
 /// The Machines tab text.
 fn machine_lines(ms: &[MachineStatus], busy: bool) -> Vec<Line<'static>> {
     let dim = Style::new().add_modifier(Modifier::DIM);
-    let head = Style::new().fg(Color::LightBlue).add_modifier(Modifier::BOLD);
+    let head = Style::new()
+        .fg(Color::LightBlue)
+        .add_modifier(Modifier::BOLD);
     let mut out = vec![Line::from(Span::styled(
-        format!("  {:<7} {:<16} {:<7} {:<30} {:<30} {:<30}", "machine", "tailnet", "os", "claude", "codex", "cursor-agent"),
+        format!(
+            "  {:<7} {:<16} {:<7} {:<30} {:<30} {:<30}",
+            "machine", "tailnet", "os", "claude", "codex", "cursor-agent"
+        ),
         head,
     ))];
     if ms.is_empty() {
         out.push(Line::from(Span::styled(
-            if busy { "  checking every machine… (up to a minute)" } else { "  not checked yet: press R" },
+            if busy {
+                "  checking every machine… (up to a minute)"
+            } else {
+                "  not checked yet: press R"
+            },
             dim,
         )));
     }
     for m in ms {
         let (net, net_style) = match m.online {
             Some(true) => ("● online".to_string(), Style::new().fg(Color::LightGreen)),
-            Some(false) if !m.last_seen.is_empty() => (format!("○ seen {}", m.last_seen.get(..10).unwrap_or("")), Style::new().fg(MISSING)),
+            Some(false) if !m.last_seen.is_empty() => (
+                format!("○ seen {}", m.last_seen.get(..10).unwrap_or("")),
+                Style::new().fg(MISSING),
+            ),
             Some(false) => ("○ offline".to_string(), Style::new().fg(MISSING)),
             None => ("? not found".to_string(), Style::new().fg(MUTED)),
         };
         let mut spans = vec![
             Span::raw(format!("  {:<7} ", m.machine)).fg(Color::Cyan),
             Span::styled(format!("{net:<16} "), net_style),
-            Span::raw(format!("{:<7} ", if m.os == "Darwin" { "macOS" } else { &m.os })),
+            Span::raw(format!(
+                "{:<7} ",
+                if m.os == "Darwin" { "macOS" } else { &m.os }
+            )),
         ];
         for t in &m.tools {
             let (txt, kind) = machines::cell(t);
@@ -2587,7 +3227,10 @@ fn machine_lines(ms: &[MachineStatus], busy: bool) -> Vec<Line<'static>> {
             note.push(m.error.clone());
         }
         note.push(format!("checked {}", local_time(m.checked_at)));
-        out.push(Line::from(Span::styled(format!("          {}", note.join(" · ")), dim)));
+        out.push(Line::from(Span::styled(
+            format!("          {}", note.join(" · ")),
+            dim,
+        )));
     }
     out.push(Line::default());
     out.push(Line::from(Span::styled("  green ✓ logged in · yellow: installed but not logged in · red ✗ not installed · grey ?: unknown", dim)));
@@ -2600,14 +3243,21 @@ fn machine_lines(ms: &[MachineStatus], busy: bool) -> Vec<Line<'static>> {
         dim,
     )));
     if busy && !ms.is_empty() {
-        out.push(Line::from(Span::styled("  checking again…", Style::new().fg(Color::Yellow))));
+        out.push(Line::from(Span::styled(
+            "  checking again…",
+            Style::new().fg(Color::Yellow),
+        )));
     }
     out
 }
 
 fn local_time(epoch: i64) -> String {
     use chrono::TimeZone;
-    chrono::Local.timestamp_opt(epoch, 0).single().map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default()
+    chrono::Local
+        .timestamp_opt(epoch, 0)
+        .single()
+        .map(|d| d.format("%d/%m/%Y %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// FTS snippet with \x01 … \x02 around the hits.
@@ -2615,7 +3265,11 @@ fn snippet_line(s: &str, indent: usize) -> Line<'static> {
     let mut spans = vec![Span::raw(" ".repeat(indent))];
     let flat = s.replace('\n', " ");
     for (i, part) in flat.split(['\u{1}', '\u{2}']).enumerate() {
-        spans.push(if i % 2 == 1 { Span::styled(part.to_string(), HL) } else { Span::raw(part.to_string()).dim() });
+        spans.push(if i % 2 == 1 {
+            Span::styled(part.to_string(), HL)
+        } else {
+            Span::raw(part.to_string()).dim()
+        });
     }
     Line::from(spans)
 }
@@ -2636,7 +3290,10 @@ fn msg_segments(m: &MsgRow, expand: bool) -> Vec<Vec<Seg>> {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let folded = matches!(m.kind.as_str(), "tool_call" | "tool_result" | "thinking") && !expand;
     if folded {
-        let first: String = clean(m.text.lines().next().unwrap_or("")).chars().take(160).collect();
+        let first: String = clean(m.text.lines().next().unwrap_or(""))
+            .chars()
+            .take(160)
+            .collect();
         let more = m.text.lines().count().saturating_sub(1);
         let mut l = vec![head, (dim, first)];
         if more > 0 {
@@ -2669,7 +3326,10 @@ fn wrap_chat(msgs: &[MsgRow], expand: bool, width: u16) -> Wrapped {
     for m in msgs {
         if let Some(d) = when::day(&m.ts).filter(|d| Some(*d) != last_day) {
             let label = format!(" {} ", when::day_label(d));
-            lines.push(Line::from(Span::raw(format!("──{label}──")).fg(Color::DarkGray)).alignment(Alignment::Center));
+            lines.push(
+                Line::from(Span::raw(format!("──{label}──")).fg(Color::DarkGray))
+                    .alignment(Alignment::Center),
+            );
             lines.push(Line::default());
             last_day = Some(d);
         }
@@ -2679,7 +3339,12 @@ fn wrap_chat(msgs: &[MsgRow], expand: bool, width: u16) -> Wrapped {
         }
         lines.push(Line::default());
     }
-    Wrapped { width, expand, lines, msg_start }
+    Wrapped {
+        width,
+        expand,
+        lines,
+        msg_start,
+    }
 }
 
 /// Word-wrap one styled line to `width` columns (long words are split).
@@ -2693,7 +3358,11 @@ fn wrap_line(segs: &[Seg], width: usize, out: &mut Vec<Line<'static>>) {
         }
     }
     fn flush(row: &mut Vec<Seg>, out: &mut Vec<Line<'static>>) {
-        out.push(Line::from(row.drain(..).map(|(s, t)| Span::styled(t, s)).collect::<Vec<_>>()));
+        out.push(Line::from(
+            row.drain(..)
+                .map(|(s, t)| Span::styled(t, s))
+                .collect::<Vec<_>>(),
+        ));
     }
     for (style, text) in segs {
         for tok in text.split_inclusive(' ') {
@@ -2733,14 +3402,30 @@ mod tests {
 
     #[test]
     fn cursor_folders_get_their_real_names() {
-        let dirs = known_dirs(["/home/alice/work/notes/monitor", "/Users/bob", "/home/alice/Downloads"].into_iter());
-        assert_eq!(short_folder("home-alice-work-notes-monitor", &dirs), "monitor");
+        let dirs = known_dirs(
+            [
+                "/home/alice/work/notes/monitor",
+                "/Users/bob",
+                "/home/alice/Downloads",
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            short_folder("home-alice-work-notes-monitor", &dirs),
+            "monitor"
+        );
         assert_eq!(short_folder("home-alice-work-notes", &dirs), "notes");
-        assert_eq!(short_folder("home-alice-work-notes-todo-cli", &dirs), "todo-cli");
+        assert_eq!(
+            short_folder("home-alice-work-notes-todo-cli", &dirs),
+            "todo-cli"
+        );
         assert_eq!(short_folder("Users-bob", &dirs), "bob");
         assert_eq!(short_folder("home-alice", &dirs), "alice");
         assert_eq!(short_folder("Users-bob-src-thing", &dirs), "src-thing");
-        assert_eq!(short_folder("/home/alice/night/20260101", &dirs), "20260101");
+        assert_eq!(
+            short_folder("/home/alice/night/20260101", &dirs),
+            "20260101"
+        );
         assert_eq!(short_folder("/", &dirs), "/");
         assert_eq!(short_folder("", &dirs), "");
     }
@@ -2749,7 +3434,11 @@ mod tests {
     fn search_words_coloured_in_titles() {
         let w = vec!["vm".to_string()];
         let spans = highlighted("QEMU VM setup with vm-su", &w, Style::new());
-        let hits: Vec<String> = spans.iter().filter(|s| s.style == HL).map(|s| s.content.to_string()).collect();
+        let hits: Vec<String> = spans
+            .iter()
+            .filter(|s| s.style == HL)
+            .map(|s| s.content.to_string())
+            .collect();
         assert_eq!(hits, ["VM", "vm"]);
         let all: String = spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(all, "QEMU VM setup with vm-su");
@@ -2823,20 +3512,37 @@ mod tests {
     #[test]
     fn wraps_on_words_and_splits_long_ones() {
         let mut out = Vec::new();
-        wrap_line(&[(Style::default(), "aaa bbb ccc dddddddddddd".into())], 8, &mut out);
+        wrap_line(
+            &[(Style::default(), "aaa bbb ccc dddddddddddd".into())],
+            8,
+            &mut out,
+        );
         let got: Vec<String> = out.iter().map(text).collect();
         assert_eq!(got, ["aaa bbb ", "ccc dddd", "dddddddd"]);
         assert!(out.iter().all(|l| l.width() <= 8));
         // wide characters count as two columns
         let mut out = Vec::new();
         wrap_line(&[(Style::default(), "日本語日本語".into())], 5, &mut out);
-        assert!(out.iter().all(|l| l.width() <= 5), "{:?}", out.iter().map(text).collect::<Vec<_>>());
+        assert!(
+            out.iter().all(|l| l.width() <= 5),
+            "{:?}",
+            out.iter().map(text).collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn chat_layout_tracks_message_starts() {
-        let m = |ts: &str, t: &str| MsgRow { role: "user".into(), kind: "text".into(), ts: ts.into(), text: t.into() };
-        let msgs = [m("2026-01-01T10:00:00Z", "one"), m("2026-01-01T10:01:00Z", "two\nlines"), m("2026-01-05T10:00:00Z", "x")];
+        let m = |ts: &str, t: &str| MsgRow {
+            role: "user".into(),
+            kind: "text".into(),
+            ts: ts.into(),
+            text: t.into(),
+        };
+        let msgs = [
+            m("2026-01-01T10:00:00Z", "one"),
+            m("2026-01-01T10:01:00Z", "two\nlines"),
+            m("2026-01-05T10:00:00Z", "x"),
+        ];
         let w = wrap_chat(&msgs, false, 40);
         // separator + blank, msg0 (head, text, blank), msg1 (head, 2 lines, blank), separator + blank, msg2
         assert_eq!(w.msg_start, vec![2, 5, 11]);
@@ -2849,12 +3555,13 @@ mod tests {
 #[cfg(test)]
 mod bench {
     use super::*;
-    use ratatui::{backend::TestBackend, Terminal};
+    use ratatui::{Terminal, backend::TestBackend};
 
     struct Count(std::sync::Arc<std::sync::atomic::AtomicUsize>);
     impl std::io::Write for Count {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            self.0.fetch_add(b.len(), std::sync::atomic::Ordering::Relaxed);
+            self.0
+                .fetch_add(b.len(), std::sync::atomic::Ordering::Relaxed);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -2865,7 +3572,13 @@ mod bench {
     #[test]
     fn visible_window_follows_selection() {
         let items: Vec<ListItem> = (0..10)
-            .map(|i| if i % 2 == 0 { ListItem::new("a") } else { ListItem::new(vec![Line::raw("b"), Line::raw("c")]) })
+            .map(|i| {
+                if i % 2 == 0 {
+                    ListItem::new("a")
+                } else {
+                    ListItem::new(vec![Line::raw("b"), Line::raw("c")])
+                }
+            })
             .collect();
         let mut off = 0;
         assert_eq!(visible(&items, 0, &mut off, 4), 0..3); // 1+2+1
@@ -2898,21 +3611,33 @@ mod bench {
             move_sel(&mut app, 1);
             term.draw(|f| draw(f, &mut app)).unwrap();
         }
-        println!("list: {} rows, {:.3} ms/frame", app.rows.len(), t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        println!(
+            "list: {} rows, {:.3} ms/frame",
+            app.rows.len(),
+            t.elapsed().as_secs_f64() * 1000.0 / n as f64
+        );
         app.help = Some(Help::default());
         let t = std::time::Instant::now();
         for _ in 0..n {
-            app.help.as_mut().unwrap().key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+            app.help
+                .as_mut()
+                .unwrap()
+                .key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
             term.draw(|f| draw(f, &mut app)).unwrap();
         }
-        println!("help over list: {:.3} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        println!(
+            "help over list: {:.3} ms/frame",
+            t.elapsed().as_secs_f64() * 1000.0 / n as f64
+        );
         // bytes the terminal receives per key while scrolling past the bottom of the list
         let mut app2 = App::new(&c, &db::default_db()).unwrap();
         let cnt = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let backend = ratatui::backend::CrosstermBackend::new(Count(cnt.clone()));
         let mut t2 = Terminal::with_options(
             backend,
-            ratatui::TerminalOptions { viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 250, 60)) },
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 250, 60)),
+            },
         )
         .unwrap();
         let load = || cnt.load(std::sync::atomic::Ordering::Relaxed);
@@ -2926,7 +3651,10 @@ mod bench {
             move_sel(&mut app2, 1);
             t2.draw(|f| draw(f, &mut app2)).unwrap();
         }
-        println!("terminal bytes per key while scrolling: {}", (load() - before) / 100);
+        println!(
+            "terminal bytes per key while scrolling: {}",
+            (load() - before) / 100
+        );
         // search results (two lines per row)
         app2.query = "the".into();
         refresh(&c, &mut app2, false);
@@ -2936,7 +3664,10 @@ mod bench {
             move_sel(&mut app2, 1);
             t2.draw(|f| draw(f, &mut app2)).unwrap();
         }
-        println!("terminal bytes per key while scrolling search results: {}", (load() - before) / 100);
+        println!(
+            "terminal bytes per key while scrolling search results: {}",
+            (load() - before) / 100
+        );
         app2.query.clear();
         refresh(&c, &mut app2, false);
         let before = load();
@@ -2945,11 +3676,24 @@ mod bench {
         let open = load() - before;
         let before = load();
         for _ in 0..30 {
-            app2.help.as_mut().unwrap().key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+            app2.help
+                .as_mut()
+                .unwrap()
+                .key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
             t2.draw(|f| draw(f, &mut app2)).unwrap();
         }
-        println!("help: open {} bytes, {} bytes per j", open, (load() - before) / 30);
-        let big: i64 = c.query_row("SELECT id FROM sessions ORDER BY n_msgs DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        println!(
+            "help: open {} bytes, {} bytes per j",
+            open,
+            (load() - before) / 30
+        );
+        let big: i64 = c
+            .query_row(
+                "SELECT id FROM sessions ORDER BY n_msgs DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         let t = std::time::Instant::now();
         let msgs = db::messages(&c, big).unwrap();
         let t1 = t.elapsed();
@@ -2961,13 +3705,27 @@ mod bench {
             (t.elapsed() - t1).as_secs_f64() * 1e3,
             w.lines.len()
         );
-        for q in [None, Some("hyprland"), Some("wd sync"), Some("x"), Some("the")] {
+        for q in [
+            None,
+            Some("hyprland"),
+            Some("wd sync"),
+            Some("x"),
+            Some("the"),
+        ] {
             let t = std::time::Instant::now();
             let rows = db::sessions(&c, q, Filter::default()).unwrap();
-            println!("sessions query {q:?}: {:.1} ms ({} rows)", t.elapsed().as_secs_f64() * 1000.0, rows.len());
+            println!(
+                "sessions query {q:?}: {:.1} ms ({} rows)",
+                t.elapsed().as_secs_f64() * 1000.0,
+                rows.len()
+            );
         }
         let t = std::time::Instant::now();
         let st = stats::compute(&c).unwrap();
-        println!("stats: {:.1} ms ({} lines)", t.elapsed().as_secs_f64() * 1000.0, stats::lines(&st).len());
+        println!(
+            "stats: {:.1} ms ({} lines)",
+            t.elapsed().as_secs_f64() * 1000.0,
+            stats::lines(&st).len()
+        );
     }
 }

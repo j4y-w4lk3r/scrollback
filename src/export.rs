@@ -21,12 +21,20 @@ fn one_line(s: &str, max: usize) -> String {
     let l = s.lines().next().unwrap_or("").trim();
     let cut: String = l.chars().take(max).collect();
     let cut = cut.replace('<', "&lt;").replace('>', "&gt;");
-    if l.chars().count() > max { format!("{cut}…") } else { cut }
+    if l.chars().count() > max {
+        format!("{cut}…")
+    } else {
+        cut
+    }
 }
 
 pub fn render(r: &SessionRow, msgs: &[MsgRow]) -> String {
     let mut out = format!("# {}\n\n", r.display_title());
-    let first = msgs.iter().map(|m| m.ts.as_str()).find(|t| !t.is_empty()).unwrap_or(&r.ended);
+    let first = msgs
+        .iter()
+        .map(|m| m.ts.as_str())
+        .find(|t| !t.is_empty())
+        .unwrap_or(&r.ended);
     out.push_str(&format!(
         "- **Date:** {}{}\n- **Machine:** {}\n- **Tool:** {}\n",
         when::date_time(first),
@@ -41,7 +49,10 @@ pub fn render(r: &SessionRow, msgs: &[MsgRow]) -> String {
     if !r.project.is_empty() {
         out.push_str(&format!("- **Folder:** `{}`\n", r.project));
     }
-    out.push_str(&format!("- **Messages:** {}\n\n_Secrets are masked as `[redacted:…]`._\n\n---\n\n", msgs.len()));
+    out.push_str(&format!(
+        "- **Messages:** {}\n\n_Secrets are masked as `[redacted:…]`._\n\n---\n\n",
+        msgs.len()
+    ));
     let mut last_day = None;
     for m in msgs {
         if let Some(d) = when::day(&m.ts).filter(|d| Some(*d) != last_day) {
@@ -51,7 +62,11 @@ pub fn render(r: &SessionRow, msgs: &[MsgRow]) -> String {
             last_day = Some(d);
         }
         let time = when::time(&m.ts);
-        let at = if time.is_empty() { String::new() } else { format!(" · {time}") };
+        let at = if time.is_empty() {
+            String::new()
+        } else {
+            format!(" · {time}")
+        };
         match (m.role.as_str(), m.kind.as_str()) {
             (_, "tool_call") | (_, "tool_result") | (_, "thinking") => {
                 let what = match m.kind.as_str() {
@@ -79,9 +94,28 @@ mod tests {
 
     #[test]
     fn markdown_folds_tools() {
-        let r = SessionRow { title: "Fix the backup".into(), machine: "box".into(), tool: "claude".into(), project: "/p".into(), ended: "2026-11-14T10:05:00Z".into(), ..Default::default() };
-        let m = |role: &str, kind: &str, text: &str| MsgRow { role: role.into(), kind: kind.into(), ts: "2026-11-14T10:00:00Z".into(), text: text.into() };
-        let md = render(&r, &[m("user", "text", "why does it fail?"), m("assistant", "tool_call", "Bash ls ```x```"), m("assistant", "text", "fixed [redacted:github-token]")]);
+        let r = SessionRow {
+            title: "Fix the backup".into(),
+            machine: "box".into(),
+            tool: "claude".into(),
+            project: "/p".into(),
+            ended: "2026-11-14T10:05:00Z".into(),
+            ..Default::default()
+        };
+        let m = |role: &str, kind: &str, text: &str| MsgRow {
+            role: role.into(),
+            kind: kind.into(),
+            ts: "2026-11-14T10:00:00Z".into(),
+            text: text.into(),
+        };
+        let md = render(
+            &r,
+            &[
+                m("user", "text", "why does it fail?"),
+                m("assistant", "tool_call", "Bash ls ```x```"),
+                m("assistant", "text", "fixed [redacted:github-token]"),
+            ],
+        );
         assert!(md.starts_with("# Fix the backup\n"));
         assert!(md.contains("14/11/2026"), "{md}");
         assert!(md.contains("### You · "));

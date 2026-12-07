@@ -2,9 +2,9 @@
 //! Layout under the root: <root>/<machine>/<tool>/... (as written by chat-sync).
 use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -108,21 +108,36 @@ pub fn is_transcript(tool: Tool, path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()) == Some("jsonl");
     match tool {
         Tool::Claude | Tool::Codex => ext,
-        Tool::Cursor => ext && path.components().any(|c| c.as_os_str() == "agent-transcripts"),
+        Tool::Cursor => {
+            ext && path
+                .components()
+                .any(|c| c.as_os_str() == "agent-transcripts")
+        }
     }
 }
 
 pub fn parse(tool: Tool, path: &Path, mtime: &str) -> anyhow::Result<Session> {
     let f = std::fs::File::open(path)?;
     let mut s = Session {
-        id: path.file_stem().and_then(|s| s.to_str()).unwrap_or("?").to_string(),
+        id: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("?")
+            .to_string(),
         ..Default::default()
     };
     if tool == Tool::Cursor {
         // .../<project>/agent-transcripts/<id>/<id>.jsonl
-        let comps: Vec<_> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let comps: Vec<_> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
         if let Some(i) = comps.iter().position(|c| c == "agent-transcripts") {
-            s.project = if i >= 1 { comps[i - 1].clone() } else { String::new() };
+            s.project = if i >= 1 {
+                comps[i - 1].clone()
+            } else {
+                String::new()
+            };
             if s.project == "cursor" {
                 s.project = String::new();
             }
@@ -130,7 +145,9 @@ pub fn parse(tool: Tool, path: &Path, mtime: &str) -> anyhow::Result<Session> {
     }
     for line in BufReader::new(f).lines() {
         let Ok(line) = line else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         match tool {
             Tool::Claude => claude_line(&v, &mut s),
             Tool::Codex => codex_line(&v, &mut s),
@@ -145,7 +162,10 @@ pub fn parse(tool: Tool, path: &Path, mtime: &str) -> anyhow::Result<Session> {
     let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
     if stem.starts_with("agent-")
         || path.components().any(|c| c.as_os_str() == "subagents")
-        || s.msgs.iter().find(|m| m.role == "user" && m.kind == "text").is_some_and(|m| is_helper_text(&m.text))
+        || s.msgs
+            .iter()
+            .find(|m| m.role == "user" && m.kind == "text")
+            .is_some_and(|m| is_helper_text(&m.text))
     {
         s.helper = true;
     }
@@ -164,7 +184,14 @@ pub fn parse(tool: Tool, path: &Path, mtime: &str) -> anyhow::Result<Session> {
 /// First user message of a chat an agent started for itself.
 fn is_helper_text(t: &str) -> bool {
     let t = t.trim_start();
-    ["<fork-boilerplate>", "<fork-context", "<subagent", "<teammate-message"].iter().any(|p| t.starts_with(p))
+    [
+        "<fork-boilerplate>",
+        "<fork-context",
+        "<subagent",
+        "<teammate-message",
+    ]
+    .iter()
+    .any(|p| t.starts_with(p))
 }
 
 fn num(v: &Value, k: &str) -> i64 {
@@ -209,7 +236,12 @@ fn claude_usage(v: &Value, s: &mut Session, ts: Option<&str>) {
 fn codex_tokens(p: &Value, s: &mut Session, ts: Option<&str>) {
     let ts = ts.unwrap_or("").to_string();
     if let Some(t) = p.get("info").and_then(|i| i.get("total_token_usage")) {
-        let now = [num(t, "input_tokens"), num(t, "cached_input_tokens"), num(t, "cache_write_input_tokens"), num(t, "output_tokens")];
+        let now = [
+            num(t, "input_tokens"),
+            num(t, "cached_input_tokens"),
+            num(t, "cache_write_input_tokens"),
+            num(t, "output_tokens"),
+        ];
         let prev = s.codex_total.unwrap_or([0; 4]);
         let d: Vec<i64> = now.iter().zip(prev).map(|(n, p)| (n - p).max(0)).collect();
         if now.iter().sum::<i64>() > prev.iter().sum::<i64>() {
@@ -226,19 +258,30 @@ fn codex_tokens(p: &Value, s: &mut Session, ts: Option<&str>) {
         }
     }
     if let Some(rl) = p.get("rate_limits").filter(|r| r.is_object()) {
-        let plan = rl.get("plan_type").and_then(Value::as_str).unwrap_or("").to_string();
+        let plan = rl
+            .get("plan_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         for name in ["primary", "secondary"] {
-            let Some(w) = rl.get(name).filter(|w| w.is_object()) else { continue };
+            let Some(w) = rl.get(name).filter(|w| w.is_object()) else {
+                continue;
+            };
             let lim = Limit {
                 ts: ts.clone(),
                 name: name.into(),
                 used_percent: w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0),
                 window_minutes: num(w, "window_minutes"),
-                resets_at: w.get("resets_at").and_then(Value::as_i64).unwrap_or_else(|| {
-                    // older Codex: seconds from now
-                    let secs = num(w, "resets_in_seconds");
-                    chrono::DateTime::parse_from_rfc3339(&ts).map(|d| d.timestamp() + secs).unwrap_or(0)
-                }),
+                resets_at: w
+                    .get("resets_at")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_else(|| {
+                        // older Codex: seconds from now
+                        let secs = num(w, "resets_in_seconds");
+                        chrono::DateTime::parse_from_rfc3339(&ts)
+                            .map(|d| d.timestamp() + secs)
+                            .unwrap_or(0)
+                    }),
                 plan: plan.clone(),
             };
             s.limits.retain(|l| l.name != name);
@@ -258,21 +301,32 @@ fn push(s: &mut Session, role: &str, kind: &str, ts: Option<&str>, text: String)
         }
         s.ended = Some(t.to_string());
     }
-    s.msgs.push(Msg { role: role.into(), kind: kind.into(), ts: ts.map(String::from), text });
+    s.msgs.push(Msg {
+        role: role.into(),
+        kind: kind.into(),
+        ts: ts.map(String::from),
+        text,
+    });
 }
 
 fn first_line(t: &str) -> String {
-    let l = t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let l = t
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     l.chars().take(120).collect()
 }
 
 const TITLE_MAX: usize = 70;
 
-static PASTE_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?\\?pasted_content[^>]*>").unwrap());
+static PASTE_TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"</?\\?pasted_content[^>]*>").unwrap());
 /// A shell prompt pasted at the end of the question: "...: ~/px @host" or "... dir @host | x".
 static TRAILING_PROMPT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?::\s*|\s+)\S+\s+@[\w-]+(?:\s.*)?$").unwrap());
-static HOME_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/(?:home|Users)/[^/\s]+/").unwrap());
+static HOME_PATH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"/(?:home|Users)/[^/\s]+/").unwrap());
 
 /// Cut to at most `max` chars on a word boundary, with … when cut.
 fn cap_words(t: &str, max: usize) -> String {
@@ -301,9 +355,22 @@ fn noise_line(l: &str) -> bool {
 /// Drop greetings and filler from the start: "hi claude, i have a question could u please ..." -> "...".
 fn strip_filler(mut t: &str) -> &str {
     const FILLER: [&str; 16] = [
-        "hi claude", "hey claude", "hello claude", "hi there", "hi", "hey", "hello", "claude",
-        "i have a question about this", "i have a question", "could u please", "could you please",
-        "can you please", "can u please", "please", "so",
+        "hi claude",
+        "hey claude",
+        "hello claude",
+        "hi there",
+        "hi",
+        "hey",
+        "hello",
+        "claude",
+        "i have a question about this",
+        "i have a question",
+        "could u please",
+        "could you please",
+        "can you please",
+        "can u please",
+        "please",
+        "so",
     ];
     loop {
         let before = t;
@@ -346,7 +413,9 @@ pub fn short_title(raw: &str) -> Option<String> {
         }
         return Some(tidy(t));
     }
-    paste_first.map(|l| tidy(strip_filler(l))).filter(|t| !t.is_empty())
+    paste_first
+        .map(|l| tidy(strip_filler(l)))
+        .filter(|t| !t.is_empty())
 }
 
 fn tidy(t: &str) -> String {
@@ -393,7 +462,10 @@ fn blocks(s: &mut Session, role: &str, content: &Value, ts: Option<&str>) {
                         let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
                         let input = b.get("input").map(compact).unwrap_or_default();
                         if name == "Bash"
-                            && let Some(cmd) = b.get("input").and_then(|i| i.get("command")).and_then(Value::as_str)
+                            && let Some(cmd) = b
+                                .get("input")
+                                .and_then(|i| i.get("command"))
+                                .and_then(Value::as_str)
                         {
                             let id = b.get("id").and_then(Value::as_str).unwrap_or("");
                             add_cmd(s, id, ts, cmd);
@@ -430,7 +502,15 @@ fn compact(v: &Value) -> String {
     match v {
         Value::Object(m) => {
             // the most useful field first (command, file path, pattern), else the whole object
-            for k in ["command", "file_path", "path", "pattern", "query", "url", "description"] {
+            for k in [
+                "command",
+                "file_path",
+                "path",
+                "pattern",
+                "query",
+                "url",
+                "description",
+            ] {
                 if let Some(Value::String(x)) = m.get(k) {
                     return x.clone();
                 }
@@ -453,7 +533,13 @@ fn clean_user(role: &str, t: &str) -> String {
 /// Remove the wrapper blocks tools add around user input (keeps pasted content).
 fn strip_tags(t: &str) -> String {
     let mut t = t.to_string();
-    for tag in ["timestamp", "system-reminder", "environment_context", "user_info", "attached_files"] {
+    for tag in [
+        "timestamp",
+        "system-reminder",
+        "environment_context",
+        "user_info",
+        "attached_files",
+    ] {
         while let (Some(a), Some(b)) = (t.find(&format!("<{tag}")), t.find(&format!("</{tag}>"))) {
             if b < a {
                 break;
@@ -467,9 +553,10 @@ fn strip_tags(t: &str) -> String {
 fn claude_line(v: &Value, s: &mut Session) {
     let ts = v.get("timestamp").and_then(Value::as_str);
     if s.project.is_empty()
-        && let Some(c) = v.get("cwd").and_then(Value::as_str) {
-            s.project = c.to_string();
-        }
+        && let Some(c) = v.get("cwd").and_then(Value::as_str)
+    {
+        s.project = c.to_string();
+    }
     if let Some(id) = v.get("sessionId").and_then(Value::as_str) {
         s.id = id.to_string();
     }
@@ -481,7 +568,11 @@ fn claude_line(v: &Value, s: &mut Session) {
     }
     match v.get("type").and_then(Value::as_str) {
         Some("summary") | Some("ai-title") => {
-            if let Some(t) = v.get("summary").or_else(|| v.get("title")).and_then(Value::as_str) {
+            if let Some(t) = v
+                .get("summary")
+                .or_else(|| v.get("title"))
+                .and_then(Value::as_str)
+            {
                 s.title = first_line(t);
             }
         }
@@ -492,9 +583,10 @@ fn claude_line(v: &Value, s: &mut Session) {
             if let Some(c) = v.get("message").and_then(|m| m.get("content")) {
                 // a slash command or local command output arrives as user text in tags; keep it short
                 if let Value::String(t) = c
-                    && (t.starts_with("<command-") || t.starts_with("<local-command")) {
-                        return;
-                    }
+                    && (t.starts_with("<command-") || t.starts_with("<local-command"))
+                {
+                    return;
+                }
                 blocks(s, role, c, ts);
             }
         }
@@ -519,7 +611,9 @@ fn codex_line(v: &Value, s: &mut Session) {
                 s.codex_model = m.to_string();
             }
         }
-        Some("event_msg") if p.get("type").and_then(Value::as_str) == Some("token_count") => codex_tokens(p, s, ts),
+        Some("event_msg") if p.get("type").and_then(Value::as_str) == Some("token_count") => {
+            codex_tokens(p, s, ts)
+        }
         Some("response_item") => match p.get("type").and_then(Value::as_str) {
             Some("message") => {
                 let role = p.get("role").and_then(Value::as_str).unwrap_or("");
@@ -536,7 +630,10 @@ fn codex_line(v: &Value, s: &mut Session) {
                             .join("\n")
                     })
                     .unwrap_or_default();
-                if role == "user" && text.trim_start().starts_with('<') && !text.contains("pasted_content") {
+                if role == "user"
+                    && text.trim_start().starts_with('<')
+                    && !text.contains("pasted_content")
+                {
                     return; // environment / instructions blocks, not typed by the user
                 }
                 note_title(s, role, &text);
@@ -546,8 +643,10 @@ fn codex_line(v: &Value, s: &mut Session) {
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("tool");
                 let raw = p.get("arguments").and_then(Value::as_str).unwrap_or("");
                 let parsed = serde_json::from_str::<Value>(raw).ok();
-                if matches!(name, "shell" | "exec_command" | "local_shell" | "container.exec")
-                    && let Some(cmd) = parsed.as_ref().and_then(codex_cmd)
+                if matches!(
+                    name,
+                    "shell" | "exec_command" | "local_shell" | "container.exec"
+                ) && let Some(cmd) = parsed.as_ref().and_then(codex_cmd)
                 {
                     let id = p.get("call_id").and_then(Value::as_str).unwrap_or("");
                     add_cmd(s, id, ts, &cmd);
@@ -564,7 +663,11 @@ fn codex_line(v: &Value, s: &mut Session) {
                 for c in &cmds {
                     add_cmd(s, id, ts, c);
                 }
-                let shown = if cmds.is_empty() { input.to_string() } else { cmds.join("\n") };
+                let shown = if cmds.is_empty() {
+                    input.to_string()
+                } else {
+                    cmds.join("\n")
+                };
                 push(s, "assistant", "tool_call", ts, format!("{name} {shown}"));
             }
             Some("function_call_output") | Some("custom_tool_call_output") => {
@@ -574,13 +677,20 @@ fn codex_line(v: &Value, s: &mut Session) {
                     None => String::new(),
                 };
                 if let Some(id) = p.get("call_id").and_then(Value::as_str) {
-                    set_ok(s, id, &exit_codes(&out).iter().map(|c| *c == 0).collect::<Vec<_>>());
+                    set_ok(
+                        s,
+                        id,
+                        &exit_codes(&out).iter().map(|c| *c == 0).collect::<Vec<_>>(),
+                    );
                 }
                 push(s, "tool", "tool_result", ts, out);
             }
             Some("reasoning") => {
                 if let Some(a) = p.get("summary").and_then(Value::as_array) {
-                    let t: Vec<_> = a.iter().filter_map(|x| x.get("text").and_then(Value::as_str)).collect();
+                    let t: Vec<_> = a
+                        .iter()
+                        .filter_map(|x| x.get("text").and_then(Value::as_str))
+                        .collect();
                     push(s, "assistant", "thinking", ts, t.join("\n"));
                 }
             }
@@ -595,8 +705,15 @@ fn add_cmd(s: &mut Session, id: &str, ts: Option<&str>, cmd: &str) {
     if cmd.is_empty() {
         return;
     }
-    s.cmd_ids.entry(id.to_string()).or_default().push(s.commands.len());
-    s.commands.push(ShellCmd { ts: ts.unwrap_or("").to_string(), cmd: cmd.to_string(), ok: None });
+    s.cmd_ids
+        .entry(id.to_string())
+        .or_default()
+        .push(s.commands.len());
+    s.commands.push(ShellCmd {
+        ts: ts.unwrap_or("").to_string(),
+        cmd: cmd.to_string(),
+        ok: None,
+    });
 }
 
 /// Results for the commands of call `id`: one per command in order, or one for all of them.
@@ -606,7 +723,11 @@ fn set_ok(s: &mut Session, id: &str, oks: &[bool]) {
     }
     let Some(ix) = s.cmd_ids.get(id) else { return };
     for (n, &i) in ix.iter().enumerate() {
-        let ok = if oks.len() == ix.len() { oks[n] } else { oks.iter().all(|o| *o) };
+        let ok = if oks.len() == ix.len() {
+            oks[n]
+        } else {
+            oks.iter().all(|o| *o)
+        };
         s.commands[i].ok = Some(ok);
     }
 }
@@ -619,7 +740,11 @@ fn codex_cmd(a: &Value) -> Option<String> {
             let p: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
             // ["bash", "-lc", "the command"] -> the command
             match p.as_slice() {
-                [sh, flag, c] if sh.ends_with("sh") && flag.starts_with('-') && flag.contains('c') => Some(c.to_string()),
+                [sh, flag, c]
+                    if sh.ends_with("sh") && flag.starts_with('-') && flag.contains('c') =>
+                {
+                    Some(c.to_string())
+                }
                 _ => Some(p.join(" ")),
             }
         }
@@ -627,10 +752,14 @@ fn codex_cmd(a: &Value) -> Option<String> {
     }
 }
 
-static JS_CMD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"exec_command\(\s*\{\s*"?cmd"?\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
+static JS_CMD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"exec_command\(\s*\{\s*"?cmd"?\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap()
+});
 static EXIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?:\\?"exit_code\\?"\s*:\s*|Exit code:?\s*|exited with code\s*|"exit_code":\s*)(-?\d+)"#).unwrap()
+    Regex::new(
+        r#"(?:\\?"exit_code\\?"\s*:\s*|Exit code:?\s*|exited with code\s*|"exit_code":\s*)(-?\d+)"#,
+    )
+    .unwrap()
 });
 
 /// The commands in a Codex exec script (JS string literals, unescaped).
@@ -643,7 +772,9 @@ fn js_exec_cmds(input: &str) -> Vec<String> {
 
 /// Exit codes mentioned in a tool output, in order.
 fn exit_codes(out: &str) -> Vec<i64> {
-    EXIT.captures_iter(out).filter_map(|c| c[1].parse().ok()).collect()
+    EXIT.captures_iter(out)
+        .filter_map(|c| c[1].parse().ok())
+        .collect()
 }
 
 fn cursor_line(v: &Value, s: &mut Session) {
@@ -669,7 +800,13 @@ mod tests {
         ] {
             claude_line(&serde_json::from_str(l).unwrap(), &mut s);
         }
-        assert_eq!(s.commands.iter().map(|c| (c.cmd.as_str(), c.ok)).collect::<Vec<_>>(), [("ls -la", Some(true)), ("false", Some(false))]);
+        assert_eq!(
+            s.commands
+                .iter()
+                .map(|c| (c.cmd.as_str(), c.ok))
+                .collect::<Vec<_>>(),
+            [("ls -la", Some(true)), ("false", Some(false))]
+        );
         let mut s = Session::default();
         for l in [
             r#"{"type":"response_item","timestamp":"t","payload":{"type":"function_call","name":"shell","call_id":"c1","arguments":"{\"command\":[\"bash\",\"-lc\",\"git status\"]}"}}"#,
@@ -680,7 +817,14 @@ mod tests {
             codex_line(&serde_json::from_str(l).unwrap(), &mut s);
         }
         let got: Vec<_> = s.commands.iter().map(|c| (c.cmd.as_str(), c.ok)).collect();
-        assert_eq!(got, [("git status", Some(true)), ("rg -n \"x y\" .", Some(true)), ("make", Some(false))]);
+        assert_eq!(
+            got,
+            [
+                ("git status", Some(true)),
+                ("rg -n \"x y\" .", Some(true)),
+                ("make", Some(false))
+            ]
+        );
     }
 
     #[test]
@@ -718,7 +862,10 @@ mod tests {
     #[test]
     fn titles_skip_noise() {
         assert_eq!(
-            short_title("hi claude, i have a question could u please look at /home/alice/work/notes").as_deref(),
+            short_title(
+                "hi claude, i have a question could u please look at /home/alice/work/notes"
+            )
+            .as_deref(),
             Some("Look at ~/work/notes")
         );
         // a paste first, then the question
@@ -727,23 +874,50 @@ mod tests {
         // only a paste: fall back to its first real line
         assert_eq!(short_title("<pasted_content id=\"1\">\n~ @box\nerror: no space left\n</pasted_content id=\"1\">").as_deref(), Some("Error: no space left"));
         assert_eq!(short_title("│~/px @host"), None);
-        assert_eq!(short_title("~ @host 󰔟 3s\nwhy so slow?").as_deref(), Some("Why so slow?"));
-        assert_eq!(short_title("do I have postgres installed on this arch: ~ @host").as_deref(), Some("Do I have postgres installed on this arch"));
-        assert_eq!(short_title("is the monitor off: monitor @host  |  me  |  0").as_deref(), Some("Is the monitor off"));
-        assert_eq!(short_title("email me at a@b.com please").as_deref(), Some("Email me at a@b.com please"));
+        assert_eq!(
+            short_title("~ @host 󰔟 3s\nwhy so slow?").as_deref(),
+            Some("Why so slow?")
+        );
+        assert_eq!(
+            short_title("do I have postgres installed on this arch: ~ @host").as_deref(),
+            Some("Do I have postgres installed on this arch")
+        );
+        assert_eq!(
+            short_title("is the monitor off: monitor @host  |  me  |  0").as_deref(),
+            Some("Is the monitor off")
+        );
+        assert_eq!(
+            short_title("email me at a@b.com please").as_deref(),
+            Some("Email me at a@b.com please")
+        );
         let long = "how could we make sure that when the tailnet is down the backups still run every night without any manual steps";
         let st = short_title(long).unwrap();
         assert!(st.chars().count() <= 71 && st.ends_with('…'), "{st}");
         // a word starting with a filler word is kept
-        assert_eq!(short_title("history of the repo").as_deref(), Some("History of the repo"));
+        assert_eq!(
+            short_title("history of the repo").as_deref(),
+            Some("History of the repo")
+        );
         // multi-byte text right where a filler word would end
-        assert_eq!(short_title("hi—ok what is this").as_deref(), Some("—ok what is this"));
-        assert_eq!(short_title("cześć, co to jest?").as_deref(), Some("Cześć, co to jest?"));
+        assert_eq!(
+            short_title("hi—ok what is this").as_deref(),
+            Some("—ok what is this")
+        );
+        assert_eq!(
+            short_title("cześć, co to jest?").as_deref(),
+            Some("Cześć, co to jest?")
+        );
     }
 
     #[test]
     fn paste_tags_removed_from_text() {
-        assert_eq!(clean_user("user", "<pasted_content id=\"a\">\nout\n</pasted_content id=\"a\">\nok?"), "\nout\n\nok?");
+        assert_eq!(
+            clean_user(
+                "user",
+                "<pasted_content id=\"a\">\nout\n</pasted_content id=\"a\">\nok?"
+            ),
+            "\nout\n\nok?"
+        );
     }
 
     #[test]
@@ -761,7 +935,9 @@ mod tests {
         assert_eq!((s.usage[0].output, s.usage[0].total()), (50, 163));
         assert_eq!(s.usage[0].ts, "2026-01-01T10:00:00Z");
         assert!(!s.helper);
-        let side: Value = serde_json::from_str(r#"{"type":"user","isSidechain":true,"message":{"content":"x"}}"#).unwrap();
+        let side: Value =
+            serde_json::from_str(r#"{"type":"user","isSidechain":true,"message":{"content":"x"}}"#)
+                .unwrap();
         claude_line(&side, &mut s);
         assert!(s.helper);
     }
@@ -778,17 +954,29 @@ mod tests {
         codex_line(&ev(100, 40, 10, 1.0), &mut s);
         codex_line(&ev(100, 40, 10, 2.0), &mut s); // repeated count: no new usage
         codex_line(&ev(250, 140, 30, 3.5), &mut s);
-        let u: Vec<(i64, i64, i64)> = s.usage.iter().map(|u| (u.input, u.cache_read, u.output)).collect();
+        let u: Vec<(i64, i64, i64)> = s
+            .usage
+            .iter()
+            .map(|u| (u.input, u.cache_read, u.output))
+            .collect();
         assert_eq!(u, vec![(60, 40, 10), (50, 100, 20)]);
         assert_eq!(s.limits.len(), 1);
-        assert_eq!((s.limits[0].used_percent, s.limits[0].window_minutes, s.limits[0].plan.as_str()), (3.5, 300, "plus"));
+        assert_eq!(
+            (
+                s.limits[0].used_percent,
+                s.limits[0].window_minutes,
+                s.limits[0].plan.as_str()
+            ),
+            (3.5, 300, "plus")
+        );
     }
 
     #[test]
     fn helper_files_are_marked() {
         let dir = std::env::temp_dir().join(format!("sb-helper-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("subagents")).unwrap();
-        let line = r#"{"type":"user","message":{"content":"<fork-boilerplate>\nYou are a worker"}}"#;
+        let line =
+            r#"{"type":"user","message":{"content":"<fork-boilerplate>\nYou are a worker"}}"#;
         let f1 = dir.join("plain.jsonl");
         std::fs::write(&f1, line).unwrap();
         assert!(parse(Tool::Claude, &f1, "").unwrap().helper);

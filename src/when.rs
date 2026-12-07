@@ -21,7 +21,9 @@ pub fn time_in<Tz: TimeZone>(ts: &str, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    parse(ts).map(|d| d.with_timezone(tz).format("%H:%M").to_string()).unwrap_or_default()
+    parse(ts)
+        .map(|d| d.with_timezone(tz).format("%H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// The calendar day in `tz`.
@@ -54,10 +56,19 @@ mod tests {
     fn local_formats() {
         let cet = FixedOffset::east_opt(3600).unwrap();
         // 23:30 UTC is already the next day in CET
-        assert_eq!(date_time_in("2026-11-14T23:30:05.123Z", &cet), "15/11/2026 00:30");
-        assert_eq!(date_time_in("2026-11-14T13:27:00+00:00", &cet), "14/11/2026 14:27");
+        assert_eq!(
+            date_time_in("2026-11-14T23:30:05.123Z", &cet),
+            "15/11/2026 00:30"
+        );
+        assert_eq!(
+            date_time_in("2026-11-14T13:27:00+00:00", &cet),
+            "14/11/2026 14:27"
+        );
         assert_eq!(time_in("2026-11-14T13:27:00Z", &cet), "14:27");
-        assert_eq!(day_label(day_in("2026-11-14T23:30:00Z", &cet).unwrap()), "15/11/2026");
+        assert_eq!(
+            day_label(day_in("2026-11-14T23:30:00Z", &cet).unwrap()),
+            "15/11/2026"
+        );
         assert_eq!(date_time_in("garbage", &cet), "garbage");
     }
 }

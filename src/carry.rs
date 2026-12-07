@@ -11,7 +11,7 @@
 //! Every remote step is one `sh -c` over the key-only SSH from `resume::ssh_for`.
 use crate::db::{self, SessionRow};
 use crate::{machines, resume};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,10 +42,16 @@ fn with_rc(script: &str) -> String {
 /// Take the exit code line off the end of the output: (output, code). None = it never arrived.
 fn split_rc(mut out: Vec<u8>) -> (Vec<u8>, Option<i32>) {
     let tail_from = out.len().saturating_sub(32);
-    let Some(i) = out[tail_from..].windows(RC_MARK.len()).rposition(|w| w == RC_MARK).map(|i| i + tail_from) else {
+    let Some(i) = out[tail_from..]
+        .windows(RC_MARK.len())
+        .rposition(|w| w == RC_MARK)
+        .map(|i| i + tail_from)
+    else {
         return (out, None);
     };
-    let code = std::str::from_utf8(&out[i + RC_MARK.len()..]).ok().and_then(|t| t.trim().parse().ok());
+    let code = std::str::from_utf8(&out[i + RC_MARK.len()..])
+        .ok()
+        .and_then(|t| t.trim().parse().ok());
     out.truncate(i);
     (out, code)
 }
@@ -97,14 +103,29 @@ pub fn sh_on(machine: &str, script: &str, input: Vec<u8>, deadline: Duration) ->
         std::thread::sleep(Duration::from_millis(20));
     };
     let _ = writer.join();
-    let (stdout, stderr) = (r_out.join().unwrap_or_default(), r_err.join().unwrap_or_default());
+    let (stdout, stderr) = (
+        r_out.join().unwrap_or_default(),
+        r_err.join().unwrap_or_default(),
+    );
     if local {
-        return Ok(Out { code: st.code().unwrap_or(-1), stdout, stderr });
+        return Ok(Out {
+            code: st.code().unwrap_or(-1),
+            stdout,
+            stderr,
+        });
     }
     let (stdout, rc) = split_rc(stdout);
     // no code line: the connection failed (or the script was cut off): never a success
-    let code = rc.unwrap_or(if st.code() == Some(0) { 255 } else { st.code().unwrap_or(-1) });
-    Ok(Out { code, stdout, stderr })
+    let code = rc.unwrap_or(if st.code() == Some(0) {
+        255
+    } else {
+        st.code().unwrap_or(-1)
+    });
+    Ok(Out {
+        code,
+        stdout,
+        stderr,
+    })
 }
 
 /// Is the machine online on the tailnet? None = unknown (no tailscale, not found).
@@ -113,27 +134,42 @@ pub fn online(machine: &str) -> Option<bool> {
         return Some(true);
     }
     let st = machines::tailscale_status()?;
-    machines::tailnet(&st, &machines::node_of(machine, &resume::hosts_file()), false).map(|t| t.0)
+    machines::tailnet(
+        &st,
+        &machines::node_of(machine, &resume::hosts_file()),
+        false,
+    )
+    .map(|t| t.0)
 }
 
 /// `nas:chats-mirror` -> (machine, shell path expression for the dir).
 fn mirror_parts(m: &str) -> Option<(String, String)> {
     let (mach, dir) = m.split_once(':')?;
     let dir = dir.trim_end_matches('/');
-    let expr = if dir.starts_with('/') { resume::sq(dir) } else { format!("\"$HOME\"/{}", resume::sq(dir)) };
+    let expr = if dir.starts_with('/') {
+        resume::sq(dir)
+    } else {
+        format!("\"$HOME\"/{}", resume::sq(dir))
+    };
     Some((mach.to_string(), expr))
 }
 
 /// The archived transcript of a chat and where it came from.
 pub fn fetch(c: &Connection, r: &SessionRow) -> Result<(Vec<u8>, String)> {
-    let path = db::transcript_path(c, r.id).context("this chat has no transcript file in the index")?;
+    let path =
+        db::transcript_path(c, r.id).context("this chat has no transcript file in the index")?;
     if let Ok(b) = std::fs::read(&path) {
         return Ok((b, "this machine".into()));
     }
     let here = resume::this_machine();
     let mut tried = Vec::new();
     if let Some(p) = db::meta(c, "primary").filter(|p| *p != here) {
-        match sh_on(&p, &format!("cat {}", resume::sq(&path)), Vec::new(), Duration::from_secs(60)) {
+        match sh_on(
+            &p,
+            &format!("cat {}", resume::sq(&path)),
+            Vec::new(),
+            Duration::from_secs(60),
+        ) {
             Ok(o) if o.code == 0 => return Ok((o.stdout, p)),
             Ok(o) => tried.push(format!("{p}: exit {}", o.code)),
             Err(e) => tried.push(format!("{e:#}")),
@@ -143,13 +179,25 @@ pub fn fetch(c: &Connection, r: &SessionRow) -> Result<(Vec<u8>, String)> {
         && let Some((mach, dir)) = mirror_parts(&m)
         && let Some(rel) = path.strip_prefix(&format!("{}/", root.trim_end_matches('/')))
     {
-        match sh_on(&mach, &format!("cat {dir}/{}", resume::sq(rel)), Vec::new(), Duration::from_secs(60)) {
+        match sh_on(
+            &mach,
+            &format!("cat {dir}/{}", resume::sq(rel)),
+            Vec::new(),
+            Duration::from_secs(60),
+        ) {
             Ok(o) if o.code == 0 => return Ok((o.stdout, format!("{mach} (mirror)"))),
             Ok(o) => tried.push(format!("{mach} mirror: exit {}", o.code)),
             Err(e) => tried.push(format!("{e:#}")),
         }
     }
-    bail!("could not get the chat file ({})", if tried.is_empty() { "not on this machine, no primary or mirror known".into() } else { tried.join("; ") })
+    bail!(
+        "could not get the chat file ({})",
+        if tried.is_empty() {
+            "not on this machine, no primary or mirror known".into()
+        } else {
+            tried.join("; ")
+        }
+    )
 }
 
 /// Where a transcript goes on the target, as a shell expression using `$d` (the folder, resolved).
@@ -161,13 +209,18 @@ fn target_expr(r: &SessionRow, path: &str) -> Result<String> {
         )),
         "codex" => {
             // keep codex's own layout: sessions/YYYY/MM/DD/rollout-….jsonl
-            let rel = path.rsplit_once("/codex/").map(|(_, r)| r).unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
+            let rel = path
+                .rsplit_once("/codex/")
+                .map(|(_, r)| r)
+                .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
             if rel.split('/').any(|p| p == ".." || p.is_empty()) {
                 bail!("odd codex path {rel}");
             }
             Ok(format!("\"$HOME/.codex/sessions\"/{}", resume::sq(rel)))
         }
-        _ => bail!("Cursor chats can't be moved: cursor-agent keeps its chats in its own store. Read it in sb instead (Enter in the list)."),
+        _ => bail!(
+            "Cursor chats can't be moved: cursor-agent keeps its chats in its own store. Read it in sb instead (Enter in the list)."
+        ),
     }
 }
 
@@ -175,7 +228,11 @@ fn target_expr(r: &SessionRow, path: &str) -> Result<String> {
 /// stdin at the target unless a file is already there (hard link = atomic, never overwrites).
 /// Prints `dir=` and `file=`.
 fn copy_script(dir: &str, target: &str, create: bool) -> String {
-    let mk = if create { format!("mkdir -p {} 2>/dev/null || true\n", resume::cd_arg(dir)) } else { String::new() };
+    let mk = if create {
+        format!("mkdir -p {} 2>/dev/null || true\n", resume::cd_arg(dir))
+    } else {
+        String::new()
+    };
     format!(
         r#"set -e
 {mk}cd {cd} 2>/dev/null || exit 4
@@ -200,16 +257,30 @@ pub struct Moved {
 }
 
 fn field(out: &str, k: &str) -> String {
-    out.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).unwrap_or("").to_string()
+    out.lines()
+        .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// What `move_chat` would do, for --print.
 pub fn describe_move(r: &SessionRow, to: &str, dir: Option<&str>) -> Result<String> {
-    let fallback = if dir.is_none() && !r.project.is_empty() { ", or home if that folder doesn't exist there" } else { "" };
-    let dir = dir.unwrap_or(if r.project.is_empty() { "~" } else { &r.project });
+    let fallback = if dir.is_none() && !r.project.is_empty() {
+        ", or home if that folder doesn't exist there"
+    } else {
+        ""
+    };
+    let dir = dir.unwrap_or(if r.project.is_empty() {
+        "~"
+    } else {
+        &r.project
+    });
     let file = match r.tool.as_str() {
         "claude" => {
-            let enc: String = dir.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let enc: String = dir
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
             format!("~/.claude/projects/{enc}/{}.jsonl", r.uid)
         }
         _ => {
@@ -217,7 +288,9 @@ pub fn describe_move(r: &SessionRow, to: &str, dir: Option<&str>) -> Result<Stri
             "~/.codex/sessions/YYYY/MM/DD/ (its own file name)".into()
         }
     };
-    Ok(format!("copy the archived chat to {to}:{file} (folder {dir}{fallback}; never overwrites an existing file)"))
+    Ok(format!(
+        "copy the archived chat to {to}:{file} (folder {dir}{fallback}; never overwrites an existing file)"
+    ))
 }
 
 /// Copy the chat to `to` (folder `dir`, default: its own folder if it exists there, else home),
@@ -237,7 +310,13 @@ pub fn resumed_folder(r: &SessionRow) -> String {
         .next()
         .unwrap_or("")
         .chars()
-        .map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let name = name.trim_start_matches('.');
     let name = if name.is_empty() { "home" } else { name };
@@ -258,7 +337,10 @@ pub fn needs_continue(r: &SessionRow) -> Option<String> {
         return None; // can't be moved anyway
     }
     if now.tool == "claude" && now.folder_missing() {
-        return Some(format!("its folder {} is gone on {}", now.project, now.machine));
+        return Some(format!(
+            "its folder {} is gone on {}",
+            now.project, now.machine
+        ));
     }
     if now.machine != resume::this_machine() && online(&now.machine) == Some(false) {
         return Some(format!("{} is offline", now.machine));
@@ -266,7 +348,13 @@ pub fn needs_continue(r: &SessionRow) -> Option<String> {
     None
 }
 
-fn move_chat_opt(c: &Connection, r: &SessionRow, to: &str, dir: Option<&str>, create: bool) -> Result<Moved> {
+fn move_chat_opt(
+    c: &Connection,
+    r: &SessionRow,
+    to: &str,
+    dir: Option<&str>,
+    create: bool,
+) -> Result<Moved> {
     let path = db::transcript_path(c, r.id).unwrap_or_default();
     let target = target_expr(r, &path)?;
     if online(to) == Some(false) {
@@ -280,9 +368,16 @@ fn move_chat_opt(c: &Connection, r: &SessionRow, to: &str, dir: Option<&str>, cr
     };
     let mut note = String::new();
     for (d, last) in tries {
-        let o = sh_on(to, &copy_script(&d, &target, create), data.clone(), Duration::from_secs(120))?;
+        let o = sh_on(
+            to,
+            &copy_script(&d, &target, create),
+            data.clone(),
+            Duration::from_secs(120),
+        )?;
         if o.code == 4 && !last {
-            note = format!("its folder {d} doesn't exist on {to}, so it continues in the home folder. ");
+            note = format!(
+                "its folder {d} doesn't exist on {to}, so it continues in the home folder. "
+            );
             continue;
         }
         if o.code == 4 {
@@ -293,13 +388,20 @@ fn move_chat_opt(c: &Connection, r: &SessionRow, to: &str, dir: Option<&str>, cr
         }
         let out = o.text();
         let real = field(&out, "dir");
-        note.push_str(&format!("{} {} (from {from})", field(&out, "state"), field(&out, "file")));
+        note.push_str(&format!(
+            "{} {} (from {from})",
+            field(&out, "state"),
+            field(&out, "file")
+        ));
         if let Some(w) = record(c, r, to, &real)? {
             note.push_str(&format!(". {w}"));
         }
         let mut row = r.clone();
         row.moved = Some((to.to_string(), real));
-        return Ok(Moved { row: row.current(), note });
+        return Ok(Moved {
+            row: row.current(),
+            note,
+        });
     }
     unreachable!("the last try either returns or fails")
 }
@@ -309,7 +411,13 @@ fn move_chat_opt(c: &Connection, r: &SessionRow, to: &str, dir: Option<&str>, cr
 /// in the pending file and the primary collects it on its next `sb replicate` (chat-sync).
 fn record(c: &Connection, r: &SessionRow, to: &str, dir: &str) -> Result<Option<String>> {
     let mut warn = None;
-    let mv = Pending { machine: r.machine.clone(), tool: r.tool.clone(), uid: r.uid.clone(), to: to.into(), dir: dir.into() };
+    let mv = Pending {
+        machine: r.machine.clone(),
+        tool: r.tool.clone(),
+        uid: r.uid.clone(),
+        to: to.into(),
+        dir: dir.into(),
+    };
     if db::is_replica(c) {
         flush_pending(c);
         if let Err(e) = forward(c, &mv.args()) {
@@ -338,7 +446,19 @@ pub struct Pending {
 
 impl Pending {
     fn args(&self) -> Vec<&str> {
-        vec!["apply", "--machine", &self.machine, "--tool", &self.tool, "--uid", &self.uid, "--moved-to", &self.to, "--dir", &self.dir]
+        vec![
+            "apply",
+            "--machine",
+            &self.machine,
+            "--tool",
+            &self.tool,
+            "--uid",
+            &self.uid,
+            "--moved-to",
+            &self.to,
+            "--dir",
+            &self.dir,
+        ]
     }
     fn line(&self) -> String {
         serde_json::json!({"machine": self.machine, "tool": self.tool, "uid": self.uid, "to": self.to, "dir": self.dir}).to_string()
@@ -346,7 +466,13 @@ impl Pending {
     pub fn parse(l: &str) -> Option<Pending> {
         let v: serde_json::Value = serde_json::from_str(l).ok()?;
         let g = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
-        Some(Pending { machine: g("machine")?, tool: g("tool")?, uid: g("uid")?, to: g("to")?, dir: g("dir")? })
+        Some(Pending {
+            machine: g("machine")?,
+            tool: g("tool")?,
+            uid: g("uid")?,
+            to: g("to")?,
+            dir: g("dir")?,
+        })
     }
 }
 
@@ -365,7 +491,10 @@ fn add_pending(p: &Pending) -> Result<()> {
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let mut o = std::fs::OpenOptions::new().create(true).append(true).open(&f)?;
+    let mut o = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&f)?;
     writeln!(o, "{}", p.line())?;
     Ok(())
 }
@@ -373,7 +502,9 @@ fn add_pending(p: &Pending) -> Result<()> {
 /// On a replica: send waiting moves to the primary; keeps the ones that still fail. Best effort.
 pub fn flush_pending(c: &Connection) {
     let f = pending_file();
-    let Ok(text) = std::fs::read_to_string(&f) else { return };
+    let Ok(text) = std::fs::read_to_string(&f) else {
+        return;
+    };
     let mut left = Vec::new();
     for l in text.lines().filter(|l| !l.trim().is_empty()) {
         match Pending::parse(l) {
@@ -382,7 +513,11 @@ pub fn flush_pending(c: &Connection) {
             None => {}
         }
     }
-    let _ = if left.is_empty() { std::fs::remove_file(&f) } else { std::fs::write(&f, left.join("\n") + "\n") };
+    let _ = if left.is_empty() {
+        std::fs::remove_file(&f)
+    } else {
+        std::fs::write(&f, left.join("\n") + "\n")
+    };
 }
 
 /// On the primary: take the waiting moves from `m` (moved aside there first, removed once applied).
@@ -397,7 +532,12 @@ cat "$f.sending" 2>/dev/null; true"#;
         n += 1;
     }
     if n > 0 || !o.stdout.is_empty() {
-        sh_on(m, r#"rm -f "$HOME/.local/share/scrollback/pending-moves.sending""#, Vec::new(), Duration::from_secs(30))?;
+        sh_on(
+            m,
+            r#"rm -f "$HOME/.local/share/scrollback/pending-moves.sending""#,
+            Vec::new(),
+            Duration::from_secs(30),
+        )?;
     }
     Ok(n)
 }
@@ -407,9 +547,13 @@ pub fn forward(c: &Connection, args: &[&str]) -> Result<()> {
     let p = db::meta(c, "primary").context("this copy doesn't know its primary")?;
     let cmd = format!(
         "\"$HOME/.local/bin/scrollback\" {}",
-        args.iter().map(|a| resume::sq(a)).collect::<Vec<_>>().join(" ")
+        args.iter()
+            .map(|a| resume::sq(a))
+            .collect::<Vec<_>>()
+            .join(" ")
     );
-    let o = sh_on(&p, &cmd, Vec::new(), Duration::from_secs(20)).with_context(|| format!("{p} unreachable"))?;
+    let o = sh_on(&p, &cmd, Vec::new(), Duration::from_secs(20))
+        .with_context(|| format!("{p} unreachable"))?;
     if o.code != 0 {
         bail!("{p}: {}", o.stderr.trim());
     }
@@ -447,7 +591,12 @@ echo "copy of the index made by scrollback replicate; replaced on every push" > 
 "#;
 
 /// Push a read-only snapshot of this (primary) index to `targets`. One line per machine.
-pub fn replicate(c: &Connection, targets: &[String], mirror: Option<&str>, force: bool) -> Result<Vec<String>> {
+pub fn replicate(
+    c: &Connection,
+    targets: &[String],
+    mirror: Option<&str>,
+    force: bool,
+) -> Result<Vec<String>> {
     if db::is_replica(c) {
         bail!("this index is a replica; replicate from the primary");
     }
@@ -521,7 +670,12 @@ pub fn replicate(c: &Connection, targets: &[String], mirror: Option<&str>, force
 }
 
 fn compress(p: &Path) -> Option<Vec<u8>> {
-    let o = Command::new("zstd").args(["-q", "-c", "-3", "-T0"]).arg(p).stderr(Stdio::null()).output().ok()?;
+    let o = Command::new("zstd")
+        .args(["-q", "-c", "-3", "-T0"])
+        .arg(p)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     o.status.success().then_some(o.stdout)
 }
 
@@ -532,7 +686,12 @@ mod tests {
     #[test]
     fn exit_code_travels_as_text() {
         let run = |script: &str, input: &[u8]| {
-            let mut ch = Command::new("sh").args(["-c", &with_rc(script)]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut ch = Command::new("sh")
+                .args(["-c", &with_rc(script)])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
             ch.stdin.take().unwrap().write_all(input).unwrap();
             let o = ch.wait_with_output().unwrap();
             split_rc(o.stdout)
@@ -546,7 +705,14 @@ mod tests {
     }
 
     fn row(tool: &str) -> SessionRow {
-        SessionRow { id: 1, uid: "abc-123".into(), tool: tool.into(), machine: "box".into(), project: "/p".into(), ..Default::default() }
+        SessionRow {
+            id: 1,
+            uid: "abc-123".into(),
+            tool: tool.into(),
+            machine: "box".into(),
+            project: "/p".into(),
+            ..Default::default()
+        }
     }
 
     /// The copy script against a temp HOME: lands where Claude looks, never overwrites, refuses a
@@ -564,17 +730,31 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            ch.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            ch.stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
             let o = ch.wait_with_output().unwrap();
-            (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap())
+            (
+                o.status.code().unwrap(),
+                String::from_utf8(o.stdout).unwrap(),
+            )
         };
         let t = target_expr(&row("claude"), "").unwrap();
         let (code, out) = run(&copy_script(&work.to_string_lossy(), &t, false), "one\n");
         assert_eq!(code, 0, "{out}");
         // the script resolves links (macOS: /var -> /private/var), so the name comes from the real path
         let real = std::fs::canonicalize(&work).unwrap();
-        let enc: String = real.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let f = home.join(".claude/projects").join(&enc).join("abc-123.jsonl");
+        let enc: String = real
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let f = home
+            .join(".claude/projects")
+            .join(&enc)
+            .join("abc-123.jsonl");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "one\n");
         assert_eq!(field(&out, "state"), "copied");
         // second time: untouched
@@ -589,10 +769,17 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         assert!(made.is_dir() && field(&out, "state") == "copied");
         // codex keeps its date layout
-        let t = target_expr(&row("codex"), "/a/chats/desk/codex/2026/09/19/rollout-x.jsonl").unwrap();
+        let t = target_expr(
+            &row("codex"),
+            "/a/chats/desk/codex/2026/09/19/rollout-x.jsonl",
+        )
+        .unwrap();
         let (code, _) = run(&copy_script("~", &t, false), "c\n");
         assert_eq!(code, 0);
-        assert!(home.join(".codex/sessions/2026/09/19/rollout-x.jsonl").is_file());
+        assert!(
+            home.join(".codex/sessions/2026/09/19/rollout-x.jsonl")
+                .is_file()
+        );
         assert!(target_expr(&row("cursor"), "").is_err());
         assert!(target_expr(&row("codex"), "/a/codex/../x").is_err());
         std::fs::remove_dir_all(home).ok();
@@ -602,17 +789,30 @@ mod tests {
     fn resumed_folder_and_pending_lines() {
         let mut r = row("claude");
         r.project = "/home/al/my proj/".into();
-        assert!(resumed_folder(&r).ends_with("/my-proj"), "{}", resumed_folder(&r));
+        assert!(
+            resumed_folder(&r).ends_with("/my-proj"),
+            "{}",
+            resumed_folder(&r)
+        );
         r.project = String::new();
         assert!(resumed_folder(&r).ends_with("/home"));
-        let p = Pending { machine: "a".into(), tool: "claude".into(), uid: "u\"1".into(), to: "b".into(), dir: "~/x y".into() };
+        let p = Pending {
+            machine: "a".into(),
+            tool: "claude".into(),
+            uid: "u\"1".into(),
+            to: "b".into(),
+            dir: "~/x y".into(),
+        };
         assert_eq!(Pending::parse(&p.line()), Some(p));
         assert_eq!(Pending::parse("garbage"), None);
     }
 
     #[test]
     fn mirror_and_fingerprint() {
-        assert_eq!(mirror_parts("nas:chats-mirror/"), Some(("nas".into(), "\"$HOME\"/'chats-mirror'".into())));
+        assert_eq!(
+            mirror_parts("nas:chats-mirror/"),
+            Some(("nas".into(), "\"$HOME\"/'chats-mirror'".into()))
+        );
         assert_eq!(mirror_parts("n:/srv/m").unwrap().1, "'/srv/m'");
         assert_ne!(fingerprint(b"a"), fingerprint(b"b"));
     }

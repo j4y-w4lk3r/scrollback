@@ -1,7 +1,7 @@
 //! Asking Claude Code in print mode, the safe way: no tools, no MCP, no settings files, no saved
 //! session (so these runs never show up as new chats), the text on stdin, a time limit.
 //! Callers only ever pass text from the index, which has secrets masked already.
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

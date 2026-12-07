@@ -39,20 +39,39 @@ pub fn day_text(c: &Connection, d: NaiveDate) -> Result<(String, usize)> {
     )?;
     let chats = st
         .query_map([&day], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?.unwrap_or_default(), r.get::<_, String>(4)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                r.get::<_, String>(4)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = String::new();
     let per_chat = (14_000 / chats.len().max(1)).clamp(600, 3000);
     for (sid, title, machine, project, tool) in &chats {
-        let proj = project.trim_end_matches('/').rsplit('/').next().filter(|p| !p.is_empty()).unwrap_or("~");
+        let proj = project
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|p| !p.is_empty())
+            .unwrap_or("~");
         let mut part = format!("\n## {title} (project {proj}, {tool} on {machine})\n");
         let mut st = c.prepare_cached(
             "SELECT m.role, m.text FROM messages m JOIN sessions s ON s.id=m.session
              WHERE m.session=?1 AND m.kind='text' AND date(coalesce(nullif(m.ts,''), s.ended),'localtime')=?2 ORDER BY m.ord",
         )?;
-        let msgs = st.query_map(rusqlite::params![sid, day], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let users: Vec<&String> = msgs.iter().filter(|m| m.0 == "user").map(|m| &m.1).collect();
+        let msgs = st
+            .query_map(rusqlite::params![sid, day], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let users: Vec<&String> = msgs
+            .iter()
+            .filter(|m| m.0 == "user")
+            .map(|m| &m.1)
+            .collect();
         let last_agent = msgs.iter().rev().find(|m| m.0 == "assistant").map(|m| &m.1);
         for u in users.iter().take(6) {
             part.push_str(&format!("person: {}\n", claude::cut(u, 300)));
@@ -80,7 +99,9 @@ pub fn tomorrow(tasks: &[ticktick::Task], d: NaiveDate) -> Vec<String> {
         })
         .collect();
     v.sort();
-    v.into_iter().map(|(t, title)| format!("{t}  {title}")).collect()
+    v.into_iter()
+        .map(|(t, title)| format!("{t}  {title}"))
+        .collect()
 }
 
 pub fn make(c: &Connection, d: NaiveDate) -> Result<Digest> {
@@ -88,18 +109,33 @@ pub fn make(c: &Connection, d: NaiveDate) -> Result<Digest> {
     let tasks = ticktick::tasks().unwrap_or_default();
     let tom = tomorrow(&tasks, d);
     let next = d.succ_opt().unwrap_or(d);
-    let tom_text = if tom.is_empty() { "(no tasks with a time)".to_string() } else { tom.join("\n") };
+    let tom_text = if tom.is_empty() {
+        "(no tasks with a time)".to_string()
+    } else {
+        tom.join("\n")
+    };
     let (done, sleep) = if n == 0 && tom.is_empty() {
         ("No chats this day.".to_string(), String::new())
     } else {
-        let body = format!("<day date=\"{}\">\n{text}\n</day>\n<tomorrow date=\"{}\">\n{tom_text}\n</tomorrow>\n", label(d), label(next));
+        let body = format!(
+            "<day date=\"{}\">\n{text}\n</day>\n<tomorrow date=\"{}\">\n{tom_text}\n</tomorrow>\n",
+            label(d),
+            label(next)
+        );
         let ans = claude::ask("haiku", SYSTEM, &body, Duration::from_secs(240))?;
         match ans.split_once("\n===") {
-            Some((a, b)) => (a.trim().to_string(), b.trim_start_matches('=').trim().to_string()),
+            Some((a, b)) => (
+                a.trim().to_string(),
+                b.trim_start_matches('=').trim().to_string(),
+            ),
             None => (ans.trim().to_string(), String::new()),
         }
     };
-    let mut md = format!("# Digest {}\n\n## Done today ({n} chats)\n\n{done}\n\n## Tomorrow, {}\n\n", label(d), next.format("%A %d/%m/%Y"));
+    let mut md = format!(
+        "# Digest {}\n\n## Done today ({n} chats)\n\n{done}\n\n## Tomorrow, {}\n\n",
+        label(d),
+        next.format("%A %d/%m/%Y")
+    );
     if tom.is_empty() {
         md.push_str("No tasks with a time yet.\n");
     } else {
@@ -110,7 +146,10 @@ pub fn make(c: &Connection, d: NaiveDate) -> Result<Digest> {
     if !sleep.is_empty() {
         md.push_str(&format!("\n## Before sleep, say to yourself\n\n{sleep}\n"));
     }
-    Ok(Digest { date: d, markdown: md })
+    Ok(Digest {
+        date: d,
+        markdown: md,
+    })
 }
 
 pub fn save(dg: &Digest) -> Result<std::path::PathBuf> {
@@ -124,7 +163,10 @@ pub fn save(dg: &Digest) -> Result<std::path::PathBuf> {
 /// Put the digest into TickTick: update the day's digest task, or add it due that day at 21:00.
 pub fn to_ticktick(dg: &Digest) -> Result<String> {
     let title = format!("Digest {} + plan for tomorrow", label(dg.date));
-    if let Some(t) = ticktick::tasks()?.into_iter().find(|t| t.open && t.title == title) {
+    if let Some(t) = ticktick::tasks()?
+        .into_iter()
+        .find(|t| t.open && t.title == title)
+    {
         ticktick::set_note(&t.id, &dg.markdown)?;
         return Ok(format!("updated TickTick task \"{title}\""));
     }
@@ -144,9 +186,23 @@ mod tests {
     fn tomorrow_lists_next_day_only() {
         let d = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
         let at = |day: u32, h: u32| Some(Local.with_ymd_and_hms(2026, 11, day, h, 0, 0).unwrap());
-        let t = |due, title: &str, open| ticktick::Task { open, due, id: "x".into(), title: title.into() };
-        let tasks = [t(at(16, 12), "[2] Tablet", true), t(at(16, 9), "[3] Distro", true), t(at(15, 9), "today", true), t(at(16, 10), "done one", false), t(None, "someday", true)];
-        assert_eq!(tomorrow(&tasks, d), ["09:00  [3] Distro", "12:00  [2] Tablet"]);
+        let t = |due, title: &str, open| ticktick::Task {
+            open,
+            due,
+            id: "x".into(),
+            title: title.into(),
+        };
+        let tasks = [
+            t(at(16, 12), "[2] Tablet", true),
+            t(at(16, 9), "[3] Distro", true),
+            t(at(15, 9), "today", true),
+            t(at(16, 10), "done one", false),
+            t(None, "someday", true),
+        ];
+        assert_eq!(
+            tomorrow(&tasks, d),
+            ["09:00  [3] Distro", "12:00  [2] Tablet"]
+        );
     }
 
     #[test]
@@ -164,7 +220,10 @@ mod tests {
         let d = crate::when::day("2026-11-15T10:00:00Z").unwrap();
         let (t, n) = day_text(&c, d).unwrap();
         assert_eq!(n, 1);
-        assert!(t.contains("## Backups (project backup") && !t.contains(&key), "{t}");
+        assert!(
+            t.contains("## Backups (project backup") && !t.contains(&key),
+            "{t}"
+        );
         assert_eq!(day_text(&c, d.succ_opt().unwrap()).unwrap().1, 0);
         std::fs::remove_dir_all(dir).ok();
     }

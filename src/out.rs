@@ -11,11 +11,19 @@ pub fn paint(s: &str, color: Color, bold: bool) -> String {
         return s.to_string();
     }
     let x = s.with(color);
-    if bold { x.bold().to_string() } else { x.to_string() }
+    if bold {
+        x.bold().to_string()
+    } else {
+        x.to_string()
+    }
 }
 
 pub fn dim(s: &str) -> String {
-    if tty() { s.dim().to_string() } else { s.to_string() }
+    if tty() {
+        s.dim().to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 pub fn ok(s: &str) -> String {

@@ -23,27 +23,44 @@ echo "skipped=$(printf '%s\n' "$j" | grep -cE 'offline|!!')"
 "#;
 
 fn kv<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    text.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).map(str::trim).filter(|v| !v.is_empty())
+    text.lines()
+        .find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
 }
 
 fn ago(rfc: &str) -> Option<(i64, String)> {
     let t = chrono::DateTime::parse_from_rfc3339(rfc).ok()?;
-    let mins = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_minutes().max(0);
-    Some((mins, t.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M").to_string()))
+    let mins = (chrono::Utc::now() - t.with_timezone(&chrono::Utc))
+        .num_minutes()
+        .max(0);
+    Some((
+        mins,
+        t.with_timezone(&chrono::Local)
+            .format("%d/%m/%Y %H:%M")
+            .to_string(),
+    ))
 }
 
 /// The short version for the list's title bar: only what needs you, in a few words each
 /// ("chat-sync failed", "laptop has sb 0.6.6"). A machine that is just offline is not a problem here.
 pub fn quick_problems(c: &Connection) -> Vec<String> {
     let here = resume::this_machine();
-    let primary = db::meta(c, "primary").filter(|_| db::is_replica(c)).unwrap_or_else(|| here.clone());
+    let primary = db::meta(c, "primary")
+        .filter(|_| db::is_replica(c))
+        .unwrap_or_else(|| here.clone());
     let mine = env!("CARGO_PKG_VERSION");
     let names = machines::names(c).unwrap_or_default();
     let probes: Vec<_> = names
         .into_iter()
         .map(|m| {
             std::thread::spawn(move || {
-                let r = carry::sh_on(&m, r#""$HOME/.local/bin/scrollback" --version 2>/dev/null || echo none"#, Vec::new(), Duration::from_secs(20));
+                let r = carry::sh_on(
+                    &m,
+                    r#""$HOME/.local/bin/scrollback" --version 2>/dev/null || echo none"#,
+                    Vec::new(),
+                    Duration::from_secs(20),
+                );
                 (m, r)
             })
         })
@@ -53,7 +70,10 @@ pub fn quick_problems(c: &Connection) -> Vec<String> {
         Ok(o) if o.code == 0 => {
             let t = o.text();
             let result = kv(&t, "result").unwrap_or("success");
-            if kv(&t, "unit") != Some("none") && kv(&t, "state") != Some("activating") && result != "success" {
+            if kv(&t, "unit") != Some("none")
+                && kv(&t, "state") != Some("activating")
+                && result != "success"
+            {
                 out.push("chat-sync failed".to_string());
             }
         }
@@ -81,10 +101,17 @@ pub fn quick_problems(c: &Connection) -> Vec<String> {
 
 pub fn run(c: &Connection) -> Result<()> {
     let here = resume::this_machine();
-    let primary = db::meta(c, "primary").filter(|_| db::is_replica(c)).unwrap_or_else(|| here.clone());
-    let mirror = db::meta(c, "mirror").and_then(|m| m.split(':').next().map(String::from)).unwrap_or_default();
+    let primary = db::meta(c, "primary")
+        .filter(|_| db::is_replica(c))
+        .unwrap_or_else(|| here.clone());
+    let mirror = db::meta(c, "mirror")
+        .and_then(|m| m.split(':').next().map(String::from))
+        .unwrap_or_default();
     let mine = env!("CARGO_PKG_VERSION");
-    println!("\n sb doctor · {} · on {here}\n", chrono::Local::now().format("%d/%m/%Y %H:%M"));
+    println!(
+        "\n sb doctor · {} · on {here}\n",
+        chrono::Local::now().format("%d/%m/%Y %H:%M")
+    );
     let mut problems = 0;
 
     // machines, all at once
@@ -95,7 +122,12 @@ pub fn run(c: &Connection) -> Result<()> {
         .map(|m| {
             let m = m.clone();
             std::thread::spawn(move || {
-                let r = carry::sh_on(&m, r#""$HOME/.local/bin/scrollback" --version 2>/dev/null || echo none"#, Vec::new(), Duration::from_secs(20));
+                let r = carry::sh_on(
+                    &m,
+                    r#""$HOME/.local/bin/scrollback" --version 2>/dev/null || echo none"#,
+                    Vec::new(),
+                    Duration::from_secs(20),
+                );
                 (m, r)
             })
         })
@@ -103,7 +135,13 @@ pub fn run(c: &Connection) -> Result<()> {
     let mw = names.iter().map(String::len).max().unwrap_or(4).max(7);
     for p in probes {
         let Ok((m, r)) = p.join() else { continue };
-        let role = if m == primary { " (primary)" } else if m == mirror { " (mirror)" } else { "" };
+        let role = if m == primary {
+            " (primary)"
+        } else if m == mirror {
+            " (mirror)"
+        } else {
+            ""
+        };
         let line = match r {
             Ok(o) if o.code == 0 => {
                 let v = o.text().trim().rsplit(' ').next().unwrap_or("").to_string();
@@ -114,12 +152,19 @@ pub fn run(c: &Connection) -> Result<()> {
                     format!("{}  sb {v}", ok("✓ reached"))
                 } else {
                     problems += 1;
-                    format!("{}  sb {}", ok("✓ reached"), warn(&format!("{v} (this one is {mine}: sb update on {primary})")))
+                    format!(
+                        "{}  sb {}",
+                        ok("✓ reached"),
+                        warn(&format!("{v} (this one is {mine}: sb update on {primary})"))
+                    )
                 }
             }
             Ok(o) => {
                 problems += 1;
-                bad(&format!("✗ {}", o.stderr.trim().lines().last().unwrap_or("failed")))
+                bad(&format!(
+                    "✗ {}",
+                    o.stderr.trim().lines().last().unwrap_or("failed")
+                ))
             }
             Err(e) => {
                 problems += 1;
@@ -136,12 +181,20 @@ pub fn run(c: &Connection) -> Result<()> {
             let txt = format!("chats last collected {at} ({mins} min ago)");
             if mins > 90 {
                 problems += 1;
-                println!("   {}", warn(&format!("{txt}: more than 1 h 30 min, is chat-sync running?")));
+                println!(
+                    "   {}",
+                    warn(&format!(
+                        "{txt}: more than 1 h 30 min, is chat-sync running?"
+                    ))
+                );
             } else {
                 println!("   {}", ok(&txt));
             }
         }
-        None => println!("   {}", dim("no sync time yet (comes with the next chat-sync run)")),
+        None => println!(
+            "   {}",
+            dim("no sync time yet (comes with the next chat-sync run)")
+        ),
     }
     match carry::sh_on(&primary, SYNC_SH, Vec::new(), Duration::from_secs(20)) {
         Ok(o) if o.code == 0 => {
@@ -152,7 +205,9 @@ pub fn run(c: &Connection) -> Result<()> {
                 let result = kv(&t, "result").unwrap_or("?");
                 let running = kv(&t, "state") == Some("activating");
                 let last = kv(&t, "last").unwrap_or("never");
-                let next = kv(&t, "next").map(|n| format!(", next at {n}")).unwrap_or_default();
+                let next = kv(&t, "next")
+                    .map(|n| format!(", next at {n}"))
+                    .unwrap_or_default();
                 let status = if running {
                     warn("running now")
                 } else if result == "success" {
@@ -162,10 +217,20 @@ pub fn run(c: &Connection) -> Result<()> {
                     bad(&format!("✗ {result}"))
                 };
                 println!("   chat-sync on {primary}: last run {last} {status}{next}");
-                let (runs, failed, skipped) = (kv(&t, "runs").unwrap_or("0"), kv(&t, "failed").unwrap_or("0"), kv(&t, "skipped").unwrap_or("0"));
-                let line = format!("last 24 h: {runs} runs, {failed} failed, {skipped} machine skips or errors");
+                let (runs, failed, skipped) = (
+                    kv(&t, "runs").unwrap_or("0"),
+                    kv(&t, "failed").unwrap_or("0"),
+                    kv(&t, "skipped").unwrap_or("0"),
+                );
+                let line = format!(
+                    "last 24 h: {runs} runs, {failed} failed, {skipped} machine skips or errors"
+                );
                 if failed != "0" || skipped != "0" {
-                    println!("   {}  {}", warn(&line), dim(&format!("(journalctl --user -u chat-sync on {primary})")));
+                    println!(
+                        "   {}  {}",
+                        warn(&line),
+                        dim(&format!("(journalctl --user -u chat-sync on {primary})"))
+                    );
                 } else {
                     println!("   {}", ok(&line));
                 }
@@ -173,7 +238,13 @@ pub fn run(c: &Connection) -> Result<()> {
         }
         Ok(o) => {
             problems += 1;
-            println!("   {}", bad(&format!("✗ could not check chat-sync on {primary}: {}", o.stderr.trim())));
+            println!(
+                "   {}",
+                bad(&format!(
+                    "✗ could not check chat-sync on {primary}: {}",
+                    o.stderr.trim()
+                ))
+            );
         }
         Err(e) => {
             problems += 1;
@@ -183,16 +254,28 @@ pub fn run(c: &Connection) -> Result<()> {
 
     // secrets
     println!("\n {}", dim("secrets"));
-    let open: i64 = c.query_row("SELECT count(*) FROM alarms WHERE ack=0", [], |r| r.get(0)).unwrap_or(0);
+    let open: i64 = c
+        .query_row("SELECT count(*) FROM alarms WHERE ack=0", [], |r| r.get(0))
+        .unwrap_or(0);
     let not_scrubbed = db::unscrubbed_alarm_uids(c).len();
     if open > 0 {
         problems += 1;
-        println!("   {}", bad(&format!("✗ {open} open secret alarm(s): Inbox (2) in sb, or sb alarms")));
+        println!(
+            "   {}",
+            bad(&format!(
+                "✗ {open} open secret alarm(s): Inbox (2) in sb, or sb alarms"
+            ))
+        );
     } else {
         println!("   {}", ok("✓ no open secret alarms"));
     }
     if not_scrubbed > 0 {
-        println!("   {}", warn(&format!("{not_scrubbed} chat(s) still hold a secret (red ! in the list): X there, or sb scrub --all")));
+        println!(
+            "   {}",
+            warn(&format!(
+                "{not_scrubbed} chat(s) still hold a secret (red ! in the list): X there, or sb scrub --all"
+            ))
+        );
     } else {
         println!("   {}", ok("✓ every chat with a secret is scrubbed"));
     }
@@ -200,11 +283,24 @@ pub fn run(c: &Connection) -> Result<()> {
     // index
     println!("\n {}", dim("index"));
     // the same count as the list (one row per chat, no hidden or helper chats)
-    let chats = db::sessions(c, None, db::Filter::default()).map(|v| v.len()).unwrap_or(0);
-    let msgs: i64 = c.query_row("SELECT count(*) FROM messages", [], |r| r.get(0)).unwrap_or(0);
-    let size = std::fs::metadata(db::default_db()).map(|m| m.len()).unwrap_or(0);
-    let kind = if db::is_replica(c) { format!("read-only copy of {primary}'s index") } else { "the primary index".to_string() };
-    println!("   {chats} chats, {msgs} messages, {} MB · {kind}", size / 1_000_000);
+    let chats = db::sessions(c, None, db::Filter::default())
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let msgs: i64 = c
+        .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+        .unwrap_or(0);
+    let size = std::fs::metadata(db::default_db())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let kind = if db::is_replica(c) {
+        format!("read-only copy of {primary}'s index")
+    } else {
+        "the primary index".to_string()
+    };
+    println!(
+        "   {chats} chats, {msgs} messages, {} MB · {kind}",
+        size / 1_000_000
+    );
     let extra: Vec<String> = resume::hosts_file()
         .lines()
         .map(str::trim)
@@ -212,14 +308,20 @@ pub fn run(c: &Connection) -> Result<()> {
         .map(|l| l.split(':').next().unwrap_or("").trim().to_string())
         .collect();
     if !extra.is_empty() {
-        println!("   {}", dim(&format!("hosts file overrides: {}", extra.join(", "))));
+        println!(
+            "   {}",
+            dim(&format!("hosts file overrides: {}", extra.join(", ")))
+        );
     }
 
     println!();
     if problems == 0 {
         println!(" {}", ok("✓ all good"));
     } else {
-        println!(" {}", warn(&format!("{problems} thing(s) to look at (above)")));
+        println!(
+            " {}",
+            warn(&format!("{problems} thing(s) to look at (above)"))
+        );
     }
     println!();
     Ok(())

@@ -4,7 +4,7 @@
 use crate::{claude, redact, ticktick, when};
 use anyhow::Result;
 use regex::Regex;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -74,18 +74,35 @@ fn gather(c: &Connection, days: i64) -> Result<Vec<Todo>> {
     )?;
     let rows = st
         .query_map([&since], |r| {
-            Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            Ok((
+                r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out: Vec<Todo> = Vec::new();
     for (uid, tool, machine, ts, text) in rows {
         for s in candidates(&text) {
             let key = fnv(&format!("{tool}\u{1}{uid}\u{1}{}", s.to_lowercase()));
-            let seen: bool = c.prepare_cached("SELECT 1 FROM todos WHERE key=?1")?.exists([&key])?;
+            let seen: bool = c
+                .prepare_cached("SELECT 1 FROM todos WHERE key=?1")?
+                .exists([&key])?;
             if seen || out.iter().any(|t| t.key == key) {
                 continue;
             }
-            out.push(Todo { key, uid: uid.clone(), tool: tool.clone(), machine: machine.clone(), ts: ts.clone(), source: redact::redact(&s).0, title: String::new(), state: "new".into() });
+            out.push(Todo {
+                key,
+                uid: uid.clone(),
+                tool: tool.clone(),
+                machine: machine.clone(),
+                ts: ts.clone(),
+                source: redact::redact(&s).0,
+                title: String::new(),
+                state: "new".into(),
+            });
         }
     }
     Ok(out)
@@ -95,8 +112,12 @@ fn gather(c: &Connection, days: i64) -> Result<Vec<Todo>> {
 pub fn parse_answer(a: &str, n: usize) -> Vec<Option<String>> {
     let mut v = vec![None; n];
     for l in a.lines() {
-        let Some((num, rest)) = l.trim().split_once(':') else { continue };
-        let Ok(i) = num.trim().trim_start_matches('#').parse::<usize>() else { continue };
+        let Some((num, rest)) = l.trim().split_once(':') else {
+            continue;
+        };
+        let Ok(i) = num.trim().trim_start_matches('#').parse::<usize>() else {
+            continue;
+        };
         let t = rest.trim().trim_matches(['`', '"']).trim();
         if i >= 1 && i <= n && !t.eq_ignore_ascii_case("skip") && !t.is_empty() {
             v[i - 1] = Some(claude::cut(t, 120));
@@ -114,7 +135,9 @@ pub struct Refresh {
 /// Find new follow-ups, let Claude condense them, store them (new / skip / exists).
 pub fn refresh(c: &Connection, days: i64) -> Result<Refresh> {
     let mut found = gather(c, days)?;
-    let existing: Vec<String> = ticktick::tasks().map(|t| t.into_iter().map(|t| t.title).collect()).unwrap_or_default();
+    let existing: Vec<String> = ticktick::tasks()
+        .map(|t| t.into_iter().map(|t| t.title).collect())
+        .unwrap_or_default();
     let mut known: Vec<String> = c
         .prepare("SELECT title FROM todos WHERE state IN ('new','added') AND title<>''")?
         .query_map([], |r| r.get(0))?
@@ -122,14 +145,27 @@ pub fn refresh(c: &Connection, days: i64) -> Result<Refresh> {
     let (mut kept, mut already) = (0, 0);
     let now = chrono::Utc::now().timestamp();
     for chunk in found.chunks_mut(30) {
-        let notes: String = chunk.iter().enumerate().map(|(i, t)| format!("{}. {}\n", i + 1, t.source)).collect();
-        let ans = claude::ask("haiku", SYSTEM, &format!("<notes>\n{notes}</notes>\n"), Duration::from_secs(180))?;
+        let notes: String = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("{}. {}\n", i + 1, t.source))
+            .collect();
+        let ans = claude::ask(
+            "haiku",
+            SYSTEM,
+            &format!("<notes>\n{notes}</notes>\n"),
+            Duration::from_secs(180),
+        )?;
         let titles = parse_answer(&ans, chunk.len());
         for (t, title) in chunk.iter_mut().zip(titles) {
             match title {
                 None => t.state = "skip".into(),
                 Some(title) => {
-                    if existing.iter().chain(known.iter()).any(|e| ticktick::similar(e, &title)) {
+                    if existing
+                        .iter()
+                        .chain(known.iter())
+                        .any(|e| ticktick::similar(e, &title))
+                    {
                         t.state = "exists".into();
                         already += 1;
                     } else {
@@ -145,7 +181,11 @@ pub fn refresh(c: &Connection, days: i64) -> Result<Refresh> {
             )?;
         }
     }
-    Ok(Refresh { found: found.len(), kept, already })
+    Ok(Refresh {
+        found: found.len(),
+        kept,
+        already,
+    })
 }
 
 /// The open suggestions, newest first.
@@ -175,7 +215,14 @@ pub fn set_state(c: &Connection, key: &str, state: &str) -> Result<()> {
 
 /// Add a suggestion to TickTick (with where it came from as the note) and mark it added.
 pub fn add(c: &Connection, t: &Todo, chat_title: &str) -> Result<String> {
-    let note = format!("From a chat ({} on {}, {}): \"{}\" — {}", t.tool, t.machine, when::date_time(&t.ts), chat_title, t.source);
+    let note = format!(
+        "From a chat ({} on {}, {}): \"{}\" — {}",
+        t.tool,
+        t.machine,
+        when::date_time(&t.ts),
+        chat_title,
+        t.source
+    );
     let ans = ticktick::add(&t.title, &note)?;
     set_state(c, &t.key, "added")?;
     Ok(ans)
@@ -189,9 +236,24 @@ mod tests {
     fn finds_follow_ups() {
         let t = "We fixed it. Let's also add a weekly R2 copy later. ok\n- TODO: check the e1000e driver\nnothing here";
         let c = candidates(t);
-        assert_eq!(c, ["Let's also add a weekly R2 copy later.", "TODO: check the e1000e driver"]);
+        assert_eq!(
+            c,
+            [
+                "Let's also add a weekly R2 copy later.",
+                "TODO: check the e1000e driver"
+            ]
+        );
         assert!(candidates("```\nlater\n```").is_empty());
-        let a = parse_answer("1: Add a weekly R2 copy of the restic repo\n2: SKIP\n9: out of range\nnoise", 2);
-        assert_eq!(a, [Some("Add a weekly R2 copy of the restic repo".to_string()), None]);
+        let a = parse_answer(
+            "1: Add a weekly R2 copy of the restic repo\n2: SKIP\n9: out of range\nnoise",
+            2,
+        );
+        assert_eq!(
+            a,
+            [
+                Some("Add a weekly R2 copy of the restic repo".to_string()),
+                None
+            ]
+        );
     }
 }

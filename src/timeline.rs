@@ -21,13 +21,23 @@ impl Day {
     }
     /// dd/mm/yyyy, for the `day:` search filter
     pub fn filter(&self) -> String {
-        chrono::NaiveDate::parse_from_str(&self.date, "%Y-%m-%d").map(|d| d.format("%d/%m/%Y").to_string()).unwrap_or_default()
+        chrono::NaiveDate::parse_from_str(&self.date, "%Y-%m-%d")
+            .map(|d| d.format("%d/%m/%Y").to_string())
+            .unwrap_or_default()
     }
 }
 
 fn short(project: &str) -> String {
-    let p = project.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    if p.is_empty() { "~".into() } else { p.to_string() }
+    let p = project
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    if p.is_empty() {
+        "~".into()
+    } else {
+        p.to_string()
+    }
 }
 
 /// Newest day first. Helper chats (subagents/forks) are left out.
@@ -59,7 +69,10 @@ pub fn days(c: &Connection) -> Result<Vec<Day>> {
         let e = by.entry(d).or_default();
         e.0 += n;
         e.1 += 1;
-        *e.2.entry(machine).or_default().entry(short(&project)).or_default() += n;
+        *e.2.entry(machine)
+            .or_default()
+            .entry(short(&project))
+            .or_default() += n;
     }
     Ok(by
         .into_iter()
@@ -74,7 +87,12 @@ pub fn days(c: &Connection) -> Result<Vec<Day>> {
                 })
                 .collect();
             places.sort_by_key(|(_, ps)| -ps.iter().map(|p| p.1).sum::<i64>());
-            Day { date, messages, chats, places }
+            Day {
+                date,
+                messages,
+                chats,
+                places,
+            }
         })
         .collect())
 }
@@ -98,7 +116,11 @@ mod tests {
     fn days_group_by_machine_and_project() {
         let dir = std::env::temp_dir().join(format!("sb-tl-{}", std::process::id()));
         let c = crate::db::open(&dir.join("t.db")).unwrap();
-        for (machine, project, ts, n) in [("box", "/home/a/backup", "2026-01-02T12:00:00Z", 3), ("box", "/home/a/web", "2026-01-02T12:00:00Z", 1), ("desk", "", "2026-01-05T12:00:00Z", 2)] {
+        for (machine, project, ts, n) in [
+            ("box", "/home/a/backup", "2026-01-02T12:00:00Z", 3),
+            ("box", "/home/a/web", "2026-01-02T12:00:00Z", 1),
+            ("desk", "", "2026-01-05T12:00:00Z", 2),
+        ] {
             c.execute(
                 "INSERT INTO sessions(uid, tool, machine, project, title, started, ended, n_msgs, redacted) VALUES (?1,'claude',?2,?3,'t',?4,?4,?5,0)",
                 params![format!("{machine}{project}"), machine, project, ts, n],
@@ -112,7 +134,13 @@ mod tests {
         let d = days(&c).unwrap();
         assert_eq!(d.len(), 2);
         assert_eq!((d[0].messages, d[0].chats), (2, 1));
-        assert_eq!(d[1].places, vec![("box".to_string(), vec![("backup".to_string(), 3), ("web".to_string(), 1)])]);
+        assert_eq!(
+            d[1].places,
+            vec![(
+                "box".to_string(),
+                vec![("backup".to_string(), 3), ("web".to_string(), 1)]
+            )]
+        );
         assert!(d[1].filter().ends_with("/01/2026"));
         assert_eq!(bar(0, 10, 10), "");
         assert_eq!(bar(10, 10, 10).chars().count(), 10);

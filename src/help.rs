@@ -3,11 +3,11 @@
 //! pink keys, blue section titles, mauve selection bar).
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
+    Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Padding, Paragraph},
-    Frame,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -28,10 +28,18 @@ struct Row {
 }
 
 const fn k(key: &'static str, desc: &'static str) -> Row {
-    Row { key, desc, section: false }
+    Row {
+        key,
+        desc,
+        section: false,
+    }
 }
 const fn sec(title: &'static str) -> Row {
-    Row { key: "", desc: title, section: true }
+    Row {
+        key: "",
+        desc: title,
+        section: true,
+    }
 }
 
 const ROWS: &[Row] = &[
@@ -40,12 +48,18 @@ const ROWS: &[Row] = &[
     k("q", "quit sb, from any screen (Ctrl+Q also while typing)"),
     k("Esc", "back one step · quit from the chat list"),
     k("Ctrl+C / Ctrl+Q", "quit, even while typing"),
-    k(".", "show / hide the key hints in the bottom bar (remembered)"),
+    k(
+        ".",
+        "show / hide the key hints in the bottom bar (remembered)",
+    ),
     sec("Tabs"),
     k("Tab / Shift+Tab", "next / previous tab"),
     k("1 / 2 / 3", "Chats / Inbox / Stats"),
     k("← / → (h / l)", "in Stats: Usage / Timeline / Machines"),
-    k("", "red ⚠ badge at the top = secret alarms waiting in the Inbox (2)"),
+    k(
+        "",
+        "red ⚠ badge at the top = secret alarms waiting in the Inbox (2)",
+    ),
     sec("Help menu"),
     k("type", "filter keys by description text"),
     k("j / k", "move selection in filtered list"),
@@ -58,47 +72,140 @@ const ROWS: &[Row] = &[
     k("PgUp / PgDn", "scroll one page"),
     k("Ctrl+U / Ctrl+D", "scroll half a page"),
     k("g / G", "first / last chat"),
-    k("Enter", "read the selected chat (jumps to the first search hit)"),
-    k("r", "resume the chat in its tool, on the machine it came from (or where you continued it)"),
-    k("", "r on a chat whose folder is gone / machine offline: y = continue it here in ~/sb-resumed/<project>"),
-    k("m", "continue on… another machine or folder (copies the chat there, then resumes)"),
-    k("n", "rename · an empty title goes back to the automatic one"),
+    k(
+        "Enter",
+        "read the selected chat (jumps to the first search hit)",
+    ),
+    k(
+        "r",
+        "resume the chat in its tool, on the machine it came from (or where you continued it)",
+    ),
+    k(
+        "",
+        "r on a chat whose folder is gone / machine offline: y = continue it here in ~/sb-resumed/<project>",
+    ),
+    k(
+        "m",
+        "continue on… another machine or folder (copies the chat there, then resumes)",
+    ),
+    k(
+        "n",
+        "rename · an empty title goes back to the automatic one",
+    ),
     k("h", "hide the chat · in the hidden list: unhide it"),
     k("H", "show / leave the hidden chats"),
-    k("S", "show / hide helper chats (subagents and forks an agent started itself)"),
+    k(
+        "S",
+        "show / hide helper chats (subagents and forks an agent started itself)",
+    ),
     k("T", "show / hide the tokens column"),
-    k("p", "pin / unpin the chat: pinned chats (★) stay at the top"),
-    k("i", "info about the chat: full title, folder, times, counts, where it moved (any key closes)"),
-    k("f", "show one machine only · press again for the next machine, then all"),
-    k("F", "show one tool only (claude, codex, cursor) · press again for the next, then all"),
-    k("v", "show / hide the preview pane (first and last messages, in windows 150+ columns wide)"),
-    k("d", "jump to a day: type 01/12/2026, 01/12 or 1, then Enter"),
-    k("o", "order: newest first → oldest first → most messages first"),
-    k("l", "labels for the chat: type words like homelab boox, Enter (empty = none); shown as #homelab"),
-    k("L", "show one label only · press again for the next label, then all"),
-    k("R", "sync now: collect the chats from every machine (on the primary), then reload the list"),
-    k("X", "scrub the chat: count its secrets on every machine, then mask them if you say y"),
+    k(
+        "p",
+        "pin / unpin the chat: pinned chats (★) stay at the top",
+    ),
+    k(
+        "i",
+        "info about the chat: full title, folder, times, counts, where it moved (any key closes)",
+    ),
+    k(
+        "f",
+        "show one machine only · press again for the next machine, then all",
+    ),
+    k(
+        "F",
+        "show one tool only (claude, codex, cursor) · press again for the next, then all",
+    ),
+    k(
+        "v",
+        "show / hide the preview pane (first and last messages, in windows 150+ columns wide)",
+    ),
+    k(
+        "d",
+        "jump to a day: type 01/12/2026, 01/12 or 1, then Enter",
+    ),
+    k(
+        "o",
+        "order: newest first → oldest first → most messages first",
+    ),
+    k(
+        "l",
+        "labels for the chat: type words like homelab boox, Enter (empty = none); shown as #homelab",
+    ),
+    k(
+        "L",
+        "show one label only · press again for the next label, then all",
+    ),
+    k(
+        "R",
+        "sync now: collect the chats from every machine (on the primary), then reload the list",
+    ),
+    k(
+        "X",
+        "scrub the chat: count its secrets on every machine, then mask them if you say y",
+    ),
     k("/", "search chat text and titles as you type"),
     k("t", "search titles only"),
-    k("a", "ask a question about your chats (Claude answers from masked excerpts, cites chat numbers)"),
-    k("e", "export the chat as Markdown into ~/sb-exports (never overwrites)"),
+    k(
+        "a",
+        "ask a question about your chats (Claude answers from masked excerpts, cites chat numbers)",
+    ),
+    k(
+        "e",
+        "export the chat as Markdown into ~/sb-exports (never overwrites)",
+    ),
     k("Esc", "clear the current search"),
-    k("", "1 = newest · green ● = most recent · green time = today · a line above each day"),
-    k("", "titles: yours (bold) > Claude's (sb titles) > first line you typed"),
-    k("", "red ✗ = the chat's folder is gone; press m to continue it in another folder"),
-    k("", "red ! = a secret was seen in the chat (see Inbox); X masks it on every machine"),
-    k("", "synced N min ago (top) = when the primary last collected the chats; the list reloads by itself (keeping your place) when new chats arrive"),
-    k("", "⚠ … (top, yellow) = what sb doctor would warn about: chat-sync failed, no sync for hours, a machine with another sb version"),
-    k("", "→ machine:folder = where you last continued the chat (m / sb move)"),
-    k("", "moved A → B = the same chat was synced from two machines; the newest copy is shown"),
-    k("", "on a copy (replica) of the index: rename and hide are sent to the primary"),
+    k(
+        "",
+        "1 = newest · green ● = most recent · green time = today · a line above each day",
+    ),
+    k(
+        "",
+        "titles: yours (bold) > Claude's (sb titles) > first line you typed",
+    ),
+    k(
+        "",
+        "red ✗ = the chat's folder is gone; press m to continue it in another folder",
+    ),
+    k(
+        "",
+        "red ! = a secret was seen in the chat (see Inbox); X masks it on every machine",
+    ),
+    k(
+        "",
+        "synced N min ago (top) = when the primary last collected the chats; the list reloads by itself (keeping your place) when new chats arrive",
+    ),
+    k(
+        "",
+        "⚠ … (top, yellow) = what sb doctor would warn about: chat-sync failed, no sync for hours, a machine with another sb version",
+    ),
+    k(
+        "",
+        "→ machine:folder = where you last continued the chat (m / sb move)",
+    ),
+    k(
+        "",
+        "moved A → B = the same chat was synced from two machines; the newest copy is shown",
+    ),
+    k(
+        "",
+        "on a copy (replica) of the index: rename and hide are sent to the primary",
+    ),
     sec("Search"),
-    k("type", "words must all match, in the chat text or its title"),
+    k(
+        "type",
+        "words must all match, in the chat text or its title",
+    ),
     k("word*", "prefix search"),
-    k("Ctrl+T", "scope: chat or title → title only → chat text only → commands"),
+    k(
+        "Ctrl+T",
+        "scope: chat or title → title only → chat text only → commands",
+    ),
     k("t:word", "title only (also t: alone, for the whole search)"),
     k("c:word", "chat text only"),
-    k("cmd:word", "commands from past chats (snippets) instead of chats"),
+    k(
+        "cmd:word",
+        "commands from past chats (snippets) instead of chats",
+    ),
     k("m:desk", "only chats from this machine"),
     k("day:15/11/2026", "only chats with a message that day"),
     k("tool:codex", "only this tool: claude, codex or cursor"),
@@ -123,20 +230,38 @@ const ROWS: &[Row] = &[
     k("e", "export as Markdown"),
     k("Esc", "back to the list"),
     sec("Ask"),
-    k("type", "your question, Enter · Claude (sonnet) answers from the best matching masked messages"),
+    k(
+        "type",
+        "your question, Enter · Claude (sonnet) answers from the best matching masked messages",
+    ),
     k("j / k", "scroll the answer"),
     k("a", "ask another one"),
     k("Esc", "back"),
     sec("Continue on…"),
     k("type", "machine name, Enter · then the folder, Enter"),
-    k("", "Claude: the chat is copied into that machine's ~/.claude/projects (never overwrites)"),
-    k("", "Codex: copied into ~/.codex/sessions · Cursor chats can't be moved"),
+    k(
+        "",
+        "Claude: the chat is copied into that machine's ~/.claude/projects (never overwrites)",
+    ),
+    k(
+        "",
+        "Codex: copied into ~/.codex/sessions · Cursor chats can't be moved",
+    ),
     k("Esc", "cancel"),
     sec("Stats › Usage"),
     k("j / k", "scroll"),
-    k("R", "read the numbers again (from the newest index copy; new chats also refresh it by itself)"),
-    k("", "tokens per tool and machine: last 5h, today, 7 days, all time"),
-    k("", "Claude: current 5-hour block; % of limit not in the chat files"),
+    k(
+        "R",
+        "read the numbers again (from the newest index copy; new chats also refresh it by itself)",
+    ),
+    k(
+        "",
+        "tokens per tool and machine: last 5h, today, 7 days, all time",
+    ),
+    k(
+        "",
+        "Claude: current 5-hour block; % of limit not in the chat files",
+    ),
     k("", "Codex: its own limit readings (% used, reset time)"),
     k("", "Cursor: no token data in its chat files (n/a)"),
     k("Esc", "back to the chats"),
@@ -144,25 +269,46 @@ const ROWS: &[Row] = &[
     k("j / k", "move between days (newest first)"),
     k("Enter", "the chats of that day (search day:dd/mm/yyyy)"),
     k("R", "read again (from the newest index copy)"),
-    k("", "bar = messages that day; per machine the projects with the most messages"),
+    k(
+        "",
+        "bar = messages that day; per machine the projects with the most messages",
+    ),
     sec("Inbox"),
-    k("", "⚠ secret alarms: a real-looking secret seen for the first time; rotate it, then x"),
-    k("", "○ ideas: follow-ups found in chats (later / TODO / next step), condensed by Claude"),
+    k(
+        "",
+        "⚠ secret alarms: a real-looking secret seen for the first time; rotate it, then x",
+    ),
+    k(
+        "",
+        "○ ideas: follow-ups found in chats (later / TODO / next step), condensed by Claude",
+    ),
     k("a", "add the idea to TickTick (ttcli)"),
     k("x", "dismiss the idea / acknowledge the alarm"),
     k("Enter", "open the chat it came from"),
     k("R", "look for new ideas in the last 7 days (Claude haiku)"),
     sec("Commands (search scope cmd:)"),
-    k("cmd:words", "commands containing all the words (or Ctrl+T to the commands scope)"),
-    k("Enter / y", "copy the command (wl-copy, pbcopy or the terminal)"),
+    k(
+        "cmd:words",
+        "commands containing all the words (or Ctrl+T to the commands scope)",
+    ),
+    k(
+        "Enter / y",
+        "copy the command (wl-copy, pbcopy or the terminal)",
+    ),
     k("o", "open the chat it came from"),
     k("c", "edit the search"),
-    k("", "ok / failed = how it ended (exit code); ones that worked first, newest first"),
+    k(
+        "",
+        "ok / failed = how it ended (exit code); ones that worked first, newest first",
+    ),
     k("Esc", "clear the words · again: back to the chats"),
     sec("Stats › Machines"),
     k("R", "check every machine again (runs in the background)"),
     k("j / k", "scroll"),
-    k("", "per machine: tailnet online, and claude / codex / cursor-agent installed and logged in"),
+    k(
+        "",
+        "per machine: tailnet online, and claude / codex / cursor-agent installed and logged in",
+    ),
     k("Esc", "back to the chats"),
 ];
 
@@ -185,12 +331,22 @@ fn matches(r: &Row, toks: &[String]) -> bool {
 
 impl Help {
     fn filtered(&self) -> Vec<usize> {
-        let toks: Vec<String> = self.filter.to_lowercase().split_whitespace().map(String::from).collect();
-        (0..ROWS.len()).filter(|&i| toks.is_empty() || matches(&ROWS[i], &toks)).collect()
+        let toks: Vec<String> = self
+            .filter
+            .to_lowercase()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        (0..ROWS.len())
+            .filter(|&i| toks.is_empty() || matches(&ROWS[i], &toks))
+            .collect()
     }
 
     fn nav(&self) -> Vec<usize> {
-        self.filtered().into_iter().filter(|&i| !ROWS[i].section).collect()
+        self.filtered()
+            .into_iter()
+            .filter(|&i| !ROWS[i].section)
+            .collect()
     }
 
     fn clamp(&mut self) {
@@ -263,20 +419,37 @@ impl Help {
             box_w = area.width.saturating_sub(2);
         }
         let inner_w = box_w.saturating_sub(6).max(20) as usize; // border + padding 2 each side
-        let key_col = 3 + ROWS.iter().filter(|r| !r.section).map(|r| r.key.width()).max().unwrap_or(0) + 2;
+        let key_col = 3
+            + ROWS
+                .iter()
+                .filter(|r| !r.section)
+                .map(|r| r.key.width())
+                .max()
+                .unwrap_or(0)
+            + 2;
 
         let muted = Style::new().fg(MUTED);
         let mut lines = vec![
-            Line::from(Span::styled(format!("{ICON_HELP}  Keybindings"), Style::new().fg(BLUE).bold())),
             Line::from(Span::styled(
-                if self.typing { "type to search · enter done · esc clear" } else { "/ search · j/k scroll · esc or ? close" },
+                format!("{ICON_HELP}  Keybindings"),
+                Style::new().fg(BLUE).bold(),
+            )),
+            Line::from(Span::styled(
+                if self.typing {
+                    "type to search · enter done · esc clear"
+                } else {
+                    "/ search · j/k scroll · esc or ? close"
+                },
                 muted,
             )),
         ];
         let q = self.filter.trim();
         if self.typing || !q.is_empty() {
             let cursor = if self.typing { "▏" } else { "" };
-            lines.push(Line::from(Span::styled(format!("search: {}{cursor}", self.filter), Style::new().fg(TEAL).bold())));
+            lines.push(Line::from(Span::styled(
+                format!("search: {}{cursor}", self.filter),
+                Style::new().fg(TEAL).bold(),
+            )));
         }
         lines.push(Line::default());
 
@@ -285,12 +458,26 @@ impl Help {
             lines.push(Line::from(Span::styled("(no matches)", muted)));
         } else {
             let nav = self.nav();
-            let sel = nav.get(self.cursor.min(nav.len().saturating_sub(1))).copied();
+            let sel = nav
+                .get(self.cursor.min(nav.len().saturating_sub(1)))
+                .copied();
             let sel_pos = idx.iter().position(|&i| Some(i) == sel).unwrap_or(0);
             let reserve = if self.typing || !q.is_empty() { 11 } else { 10 };
-            let max_rows = (area.height as usize).saturating_sub(reserve).max(6).min(idx.len());
-            let start = if sel_pos >= max_rows { sel_pos + 1 - max_rows } else { 0 };
-            let tok = q.to_lowercase().split_whitespace().next().unwrap_or("").to_string();
+            let max_rows = (area.height as usize)
+                .saturating_sub(reserve)
+                .max(6)
+                .min(idx.len());
+            let start = if sel_pos >= max_rows {
+                sel_pos + 1 - max_rows
+            } else {
+                0
+            };
+            let tok = q
+                .to_lowercase()
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_string();
             for &i in &idx[start..(start + max_rows).min(idx.len())] {
                 lines.push(row_line(&ROWS[i], Some(i) == sel, inner_w, key_col, &tok));
             }
@@ -328,7 +515,10 @@ fn trunc(s: &str, w: usize) -> String {
 
 fn row_line(r: &Row, selected: bool, width: usize, key_col: usize, tok: &str) -> Line<'static> {
     if r.section {
-        return Line::from(Span::styled(trunc(r.desc, width.saturating_sub(2)), Style::new().fg(BLUE).bold()));
+        return Line::from(Span::styled(
+            trunc(r.desc, width.saturating_sub(2)),
+            Style::new().fg(BLUE).bold(),
+        ));
     }
     let desc_w = width.saturating_sub(key_col).max(8);
     let desc = trunc(r.desc, desc_w);
@@ -350,10 +540,16 @@ fn row_line(r: &Row, selected: bool, width: usize, key_col: usize, tok: &str) ->
 /// The first case-insensitive match of `tok` in yellow bold, the rest in `base`.
 fn highlight(text: &str, tok: &str, base: Style) -> Vec<Span<'static>> {
     let lower = text.to_lowercase();
-    match (!tok.is_empty() && lower.len() == text.len()).then(|| lower.find(tok)).flatten() {
+    match (!tok.is_empty() && lower.len() == text.len())
+        .then(|| lower.find(tok))
+        .flatten()
+    {
         Some(i) => vec![
             Span::styled(text[..i].to_string(), base),
-            Span::styled(text[i..i + tok.len()].to_string(), Style::new().fg(YELLOW).bold()),
+            Span::styled(
+                text[i..i + tok.len()].to_string(),
+                Style::new().fg(YELLOW).bold(),
+            ),
             Span::styled(text[i + tok.len()..].to_string(), base),
         ],
         None => vec![Span::styled(text.to_string(), base)],

@@ -68,7 +68,12 @@ pub fn alarming(text: &str) -> Vec<Hit> {
             if out.iter().any(|h| h.tag == tag) {
                 continue;
             }
-            out.push(Hit { rule: name, tag, prefix: v.chars().take(4).collect(), len: v.chars().count() });
+            out.push(Hit {
+                rule: name,
+                tag,
+                prefix: v.chars().take(4).collect(),
+                len: v.chars().count(),
+            });
         }
     }
     out
@@ -84,7 +89,11 @@ fn fnv(s: &str) -> String {
         }
         h
     };
-    format!("{:016x}{:016x}", h(0xcbf29ce484222325), h(0x84222325cbf29ce4))
+    format!(
+        "{:016x}{:016x}",
+        h(0xcbf29ce484222325),
+        h(0x84222325cbf29ce4)
+    )
 }
 
 /// Byte ranges of the high-confidence secrets (the alarm rules) in `text`, without overlaps.
@@ -92,7 +101,10 @@ pub fn secret_spans(text: &str) -> Vec<(&'static str, std::ops::Range<usize>)> {
     let mut out: Vec<(&'static str, std::ops::Range<usize>)> = Vec::new();
     for (name, re) in RULES.iter().filter(|(n, _)| ALARM_RULES.contains(n)) {
         for m in re.find_iter(text) {
-            if !out.iter().any(|(_, r)| r.start < m.end() && m.start() < r.end) {
+            if !out
+                .iter()
+                .any(|(_, r)| r.start < m.end() && m.start() < r.end)
+            {
                 out.push((name, m.range()));
             }
         }
@@ -112,12 +124,14 @@ pub fn redact(text: &str) -> (String, usize) {
             out = re.replace_all(&out, rep.as_str()).into_owned();
         }
     }
-    (out, n)
+    // then personal data (emails, phones, public IPs, IBANs): [pii:<rule>]
+    let (out, p) = crate::pii::redact(&out);
+    (out, n + p)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{alarming, redact, ALARM_RULES};
+    use super::{ALARM_RULES, alarming, redact};
 
     #[test]
     fn masks_common_secrets() {
@@ -134,7 +148,10 @@ mod tests {
         let gh = format!("ghp_{}", "Ab3".repeat(12));
         let hits = alarming(&format!("token {gh} twice {gh}, password=hunter2hunter2"));
         assert_eq!(hits.len(), 1, "{hits:?}");
-        assert_eq!((hits[0].rule, hits[0].prefix.as_str(), hits[0].len), ("github-token", "ghp_", 40));
+        assert_eq!(
+            (hits[0].rule, hits[0].prefix.as_str(), hits[0].len),
+            ("github-token", "ghp_", 40)
+        );
         assert!(!hits[0].tag.contains("Ab3"));
         let ck = format!("key_{}", "0a".repeat(32));
         assert_eq!(alarming(&ck)[0].rule, "cursor-key");
@@ -146,25 +163,45 @@ mod tests {
     fn masks_the_other_secret_types() {
         let cases = [
             (format!("hvs.{}", "Ab1_".repeat(7)), "openbao-token"),
-            (format!("tskey-auth-{}-{}", "kQ3x9Z", "Rt5".repeat(8)), "tailscale-key"),
+            (
+                format!("tskey-auth-{}-{}", "kQ3x9Z", "Rt5".repeat(8)),
+                "tailscale-key",
+            ),
             (format!("sk-or-v1-{}", "0f".repeat(32)), "openrouter-key"),
             (format!("key_{}", "9c".repeat(32)), "cursor-key"),
             (format!("AIza{}", "Sy_".repeat(11) + "Qw"), "google-api-key"),
             (format!("gho_{}", "Z9".repeat(18)), "github-token"),
             (format!("ghs_{}", "a1".repeat(18)), "github-token"),
-            (format!("AGE-PLUGIN-FIDO2-HMAC-1{}", "QW3".repeat(10)), "age-plugin-identity"),
-            (format!("WIFI_PASSWORD=\"{}\"", "Lk9-".repeat(3)), "wifi-psk"),
+            (
+                format!("AGE-PLUGIN-FIDO2-HMAC-1{}", "QW3".repeat(10)),
+                "age-plugin-identity",
+            ),
+            (
+                format!("WIFI_PASSWORD=\"{}\"", "Lk9-".repeat(3)),
+                "wifi-psk",
+            ),
             (format!("psk: {}", "x7Y".repeat(4)), "wifi-psk"),
-            (format!("const char* PASSWORD = \"{}\";", "Qq1!".repeat(2)), "c-password"),
+            (
+                format!("const char* PASSWORD = \"{}\";", "Qq1!".repeat(2)),
+                "c-password",
+            ),
         ];
         for (secret, rule) in cases {
             let (t, n) = redact(&format!("value {secret} end"));
-            assert!(n >= 1 && t.contains(&format!("[redacted:{rule}]")), "{rule}: {t}");
+            assert!(
+                n >= 1 && t.contains(&format!("[redacted:{rule}]")),
+                "{rule}: {t}"
+            );
             assert!(!t.contains(&secret), "{rule}: {t}");
         }
         // not the bare s. form, nor ordinary code
         assert_eq!(redact("let s.len = x; cfg.hvs = 1; key_name").1, 0);
-        for strong in ["openbao-token", "tailscale-key", "google-api-key", "age-plugin-identity"] {
+        for strong in [
+            "openbao-token",
+            "tailscale-key",
+            "google-api-key",
+            "age-plugin-identity",
+        ] {
             assert!(ALARM_RULES.contains(&strong));
         }
     }
