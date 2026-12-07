@@ -17,6 +17,17 @@ sb doctor               # machines, versions, last sync, secrets: one screen
 sb update               # build sb here and install it on every machine
 ```
 
+## Install
+
+```
+brew install --cask j4y-w4lk3r/scrollback/scrollback   # macOS (arm64, x86_64)
+yay -S scrollback-bin                                  # Arch Linux (AUR)
+```
+
+Or take a binary for Linux (x86_64, arm64; static) or macOS from the
+[releases](https://github.com/j4y-w4lk3r/scrollback/releases), or build it (see Build).
+The binary is called `scrollback`; the short name used here is an alias: `alias sb=scrollback`.
+
 ## Layout
 
 `sb index ROOT` reads `ROOT/<machine>/<claude|codex|cursor>/…`, the layout a sync job produces by
