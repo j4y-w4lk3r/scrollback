@@ -18,7 +18,7 @@ static PHONE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static IPV4: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?-u)\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
+    LazyLock::new(|| Regex::new(r"(?-u)(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
 static IBAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u)\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b").unwrap()
 });
@@ -133,8 +133,30 @@ fn iban_ok(s: &[u8]) -> bool {
     r == 1
 }
 
+/// Length of a JSON/string escape (\n, \t, \uXXXX…) that ends right before `i`, else 0.
+/// Text in chat files is JSON, so "\nanna@x.pl" is a line break and then the address.
+fn escape_before(t: &[u8], i: usize) -> usize {
+    if i >= 2 && t[i - 2] == b'\\' && b"nrtbf/".contains(&t[i - 1]) && (i < 3 || t[i - 3] != b'\\')
+    {
+        return 2;
+    }
+    if i >= 6
+        && t[i - 6] == b'\\'
+        && t[i - 5] == b'u'
+        && t[i - 4..i].iter().all(|b| b.is_ascii_hexdigit())
+        && (i < 7 || t[i - 7] != b'\\')
+    {
+        return 6;
+    }
+    0
+}
+
 fn before(t: &[u8], i: usize) -> u8 {
-    if i == 0 { b' ' } else { t[i - 1] }
+    if i == 0 || escape_before(t, i) > 0 {
+        b' '
+    } else {
+        t[i - 1]
+    }
 }
 fn after(t: &[u8], i: usize) -> u8 {
     *t.get(i).unwrap_or(&b' ')
@@ -156,10 +178,11 @@ pub fn spans(t: &[u8]) -> Vec<(&'static str, Range<usize>)> {
             continue;
         }
         let mut s = at;
-        while s > 0 && at - s < 64 && local(t[s - 1]) {
+        // walk left over the local part; an escape (\n, \u003c) right before it is a boundary
+        while s > 0 && at - s < 64 && local(t[s - 1]) && escape_before(t, s) == 0 {
             s -= 1;
         }
-        if s == at || (s > 0 && local(t[s - 1])) {
+        if s == at || (s > 0 && escape_before(t, s) == 0 && local(t[s - 1])) {
             continue;
         }
         let Some(d) = DOMAIN.find(&t[at + 1..]) else {
@@ -205,7 +228,7 @@ pub fn spans(t: &[u8]) -> Vec<(&'static str, Range<usize>)> {
             || b == b'.'
             || b == b'-'
             || b == b'_'
-            || b.is_ascii_alphabetic()
+            || b.is_ascii_alphanumeric()
             || a == b'/'
             || (a == b'.' && after(t, m.end() + 1).is_ascii_digit())
         {
@@ -350,6 +373,30 @@ mod tests {
         let (t, n) = redact("to a.b@gmail.com from 81.2.69.160, tel +48 601 234 567.");
         assert_eq!(n, 3, "{t}");
         assert_eq!(t, "to [pii:email] from [pii:ip], tel [pii:phone].");
+    }
+
+    #[test]
+    fn json_escapes_stay_outside_the_match() {
+        for t in [
+            r#"{"t":"line\nanna@gmail.com x"}"#,
+            r#"{"t":"\u003canna@gmail.com\u003e"}"#,
+            r#"{"t":"a\tanna@gmail.com"}"#,
+        ] {
+            let sp = spans(t.as_bytes());
+            assert_eq!(sp.len(), 1, "{t}");
+            assert_eq!(&t[sp[0].1.clone()], "anna@gmail.com", "{t}");
+            let mut b = t.as_bytes().to_vec();
+            for i in sp[0].1.clone() {
+                b[i] = b'*';
+            }
+            assert!(
+                serde_json::from_slice::<serde_json::Value>(&b).is_ok(),
+                "{}",
+                String::from_utf8_lossy(&b)
+            );
+        }
+        assert_eq!(kinds(r#"{"t":"call\n+48 601 234 567"}"#), vec!["phone"]);
+        assert_eq!(kinds(r#"{"t":"host\n81.2.69.160"}"#), vec!["ip"]);
     }
 
     #[test]
