@@ -387,11 +387,11 @@ mod tests {
     #[test]
     fn finds_real_personal_data() {
         assert_eq!(
-            kinds("mail anna.nowak@gmail.com or jan@uni.example.ac.uk"),
+            kinds("mail jan.kowalski@gmail.com or jan@uni.example.ac.uk"),
             vec!["email", "email"]
         );
-        assert_eq!(kinds("call +48 601 234 567 now"), vec!["phone"]);
-        assert_eq!(kinds("send_sms(ser, '+48601234567')"), vec!["phone"]);
+        assert_eq!(kinds("call +48 500 000 001 now"), vec!["phone"]);
+        assert_eq!(kinds("send_sms(ser, '+48500000001')"), vec!["phone"]);
         assert_eq!(kinds("ssh root@81.2.69.160 -p 22"), vec!["ip"]);
         assert_eq!(kinds("HostName 81.2.69.160"), vec!["ip"]);
         assert_eq!(kinds("IBAN GB82 WEST 1234 5698 7654 32 ok"), vec!["iban"]);
@@ -403,14 +403,14 @@ mod tests {
         for t in [
             "golang.org/x/sys@v0.0.1-go1.26.3.linux-amd64",
             "git@github.com:me/x.git, noreply@anthropic.com, user@example.com",
-            "j4y@crui.tail.abcd.dev and ws1@host.ts.net",
+            "me@server.tail.abcd.dev and you@laptop.ts.net",
             "logo@2x.tga, icon@3x.png, x@odata.count",
             "lua-cjson/2.1.0.10 and Chrome/120.0.6099.71 and openjdk/21.0.2.1",
-            "addresses 10.0.0.1 192.168.1.10 100.64.0.30 127.0.0.1 8.8.8.8 1.1.1.1",
+            "addresses 10.0.0.1 192.168.1.10 100.64.0.99 127.0.0.1 8.8.8.8 1.1.1.1",
             "version 1.2.3.4.5 here",
             "xxd: 4111 1111 1111 1111 and swipe 1000 1500 1000 500",
             "GB82 WEST 1234 5698 7654 33",
-            "uuid 6af9974ebcdbfa78eaff6688 and +1.5 and 2026-12-07",
+            "uuid 0123456789abcdef01234567 and +1.5 and 2026-12-07",
             "2026-11-05 12:27:45.123456789 +0100 1234567 /boot/EFI",
             "\"device\":\"Chrome 142.0.0.0\", kfxgen=3.0.1.5, version 2.1.0.13, net 81.2.69.0/24",
         ] {
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn redacts_with_markers_and_keeps_the_rest() {
-        let (t, n) = redact("to a.b@gmail.com from 81.2.69.160, tel +48 601 234 567.");
+        let (t, n) = redact("to a.b@gmail.com from 81.2.69.160, tel +48 500 000 001.");
         assert_eq!(n, 3, "{t}");
         assert_eq!(t, "to [pii:email] from [pii:ip], tel [pii:phone].");
     }
@@ -445,7 +445,7 @@ mod tests {
                 String::from_utf8_lossy(&b)
             );
         }
-        assert_eq!(kinds(r#"{"t":"call\n+48 601 234 567"}"#), vec!["phone"]);
+        assert_eq!(kinds(r#"{"t":"call\n+48 500 000 001"}"#), vec!["phone"]);
         assert_eq!(kinds(r#"{"t":"host\n81.2.69.160"}"#), vec!["ip"]);
     }
 

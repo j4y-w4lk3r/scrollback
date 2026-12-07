@@ -99,6 +99,26 @@ writing to the chat is not disturbed; no backup is kept, since it would keep the
 TUI a red `!` marks chats with a secret, and `X` counts, asks, and masks them everywhere.
 `sb scrub --all` does that for every chat that still has a red `!`, with one table and one y / n.
 
+### Personal data
+
+The index also masks personal data: email addresses (not technical ones such as `git@github.com`
+or noreply addresses), phone numbers with a country code, public IPv4 addresses (not private,
+Tailscale, documentation or version numbers such as `Chrome/120.0.1.2`) and IBANs (checked with
+mod 97). Your own public addresses are read from `tailscale netcheck` / `tailscale status` at start
+(in memory only, never saved) and are always masked, also as IPv6. `SB_KNOWN_IPS=off` turns that off.
+
+`sb scrub --pii` does the same in the chat files themselves, in place with `*`, on all cores:
+
+```
+sb scrub --pii --dry-run --everywhere   # count on every machine
+sb scrub --pii --explain                # most common contexts per kind (digits as #, never values)
+sb scrub --pii --everywhere --yes       # mask everywhere (files changed in the last 2 h are left alone)
+sb scrub --pii --path DIR --min-age 0   # one folder only, e.g. a snapshot before it is copied
+```
+
+It works on bytes, so it also cleans binary files such as Cursor's databases. No backup is kept:
+make one yourself first if you may want the originals back.
+
 ## Copies and failover
 
 The machine that runs the sync is the **primary**. `sb replicate MACHINE…` pushes a read-only copy
