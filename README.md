@@ -63,14 +63,30 @@ always report success. `~/.config/scrollback/hosts` can override one machine:
    title shows when the chats were last collected.
 2. **Inbox**: secret alarms and follow-up ideas found in chats; `a` adds an idea to TickTick.
 3. **Stats**, three views switched with ←/→ (h/l):
-   - **Usage**: tokens per tool and machine (5 hours, today, 7 days, all), Claude's 5-hour block,
-     Codex's own limit readings.
+   - **Usage**: how close you are to each plan limit, then tokens per tool and machine (5 hours,
+     today, 7 days, all). See "Plan limits" below.
    - **Timeline**: per day, how much happened and in which projects; Enter lists that day's chats.
    - **Machines**: online, and whether claude / codex / cursor-agent are installed and logged in.
 
 Shell commands agents ran (snippets) are a search scope in Chats: `cmd:words` or Ctrl-T; ok/failed,
 Enter copies, `o` opens the chat. Key hints in the bottom bar are off by default; `.` toggles them
 (saved as `hints = on|off` in the config). `?` lists every key.
+
+## Plan limits
+
+`sb limits` (and the top of Stats) shows how much of each plan limit is used and when it resets.
+sb never reads, copies or refreshes a login token for this:
+
+- **Claude**: Claude Code hands its status line the 5-hour and weekly numbers. Make sb that status
+  line, in `~/.claude/settings.json`:
+  `"statusLine": {"type": "command", "command": "~/.local/bin/scrollback statusline-capture"}`.
+  It prints `model · 5h 23% (resets 14:00) · week 41%` and keeps only those numbers in
+  `~/.local/share/scrollback/limits/claude.json`, which chat-sync collects with the chats.
+- **Codex**: sb asks `codex app-server` (Codex's own login, read-only) for a live reading when
+  Stats opens and in `sb stats` / `sb limits`; the Codex chat files carry readings too.
+- **Cursor**: no supported way to read its plan usage, so it isn't shown.
+
+The limits belong to the account, so the newest reading from any machine is the one shown.
 
 ## Resume and continue elsewhere
 

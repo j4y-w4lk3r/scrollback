@@ -235,6 +235,10 @@ pub fn index(c: &mut Connection, root: &Path, verbose: bool) -> Result<IndexStat
             }
         }
     }
+    // Claude's plan limits, as its status line saw them (<machine>/limits/claude.json)
+    if let Err(e) = crate::limits::index_files(c, root) {
+        eprintln!("!! limits: {e:#}");
+    }
     if baseline {
         set_meta(c, "alarms_baseline", &chrono::Utc::now().to_rfc3339())?;
     }

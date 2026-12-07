@@ -343,6 +343,8 @@ struct App {
     machines: Page,
     /// a machine check running in the background
     machines_busy: Option<mpsc::Receiver<Result<Vec<MachineStatus>, String>>>,
+    /// a live Codex limits reading running in the background (codex app-server)
+    codex_busy: Option<mpsc::Receiver<bool>>,
     db_path: PathBuf,
     /// where search words must match (Ctrl-T)
     scope: Scope,
@@ -444,6 +446,7 @@ impl App {
             stats: Page::default(),
             machines: Page::default(),
             machines_busy: None,
+            codex_busy: None,
             db_path: db_path.to_path_buf(),
             scope: Scope::All,
             searcher: Searcher::start(db_path),
@@ -746,6 +749,19 @@ pub fn run(
                 }
                 if poll_machines(c, &mut app) {
                     dirty = true;
+                }
+                if let Some(rx) = &app.codex_busy {
+                    match rx.try_recv() {
+                        Ok(new) => {
+                            app.codex_busy = None;
+                            if new && app.tab == Tab::Stats {
+                                load_stats(c, &mut app);
+                                dirty = true;
+                            }
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => app.codex_busy = None,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
                 }
                 if poll_background(c, &mut app) {
                     dirty = true;
@@ -1139,7 +1155,22 @@ fn set_tab(c: &Connection, app: &mut App, t: Tab) {
     app.tab = t;
     app.status.clear();
     match t {
-        Tab::Stats => load_stats(c, app),
+        Tab::Stats => {
+            load_stats(c, app);
+            // a fresh Codex reading when the last one here is over 5 minutes old
+            if app.codex_busy.is_none() && crate::limits::codex_age(c).is_none_or(|a| a > 300) {
+                let (tx, rx) = mpsc::channel();
+                let db = app.db_path.clone();
+                std::thread::spawn(move || {
+                    let ok = db::open(&db)
+                        .ok()
+                        .and_then(|c| crate::limits::refresh_codex(&c).ok())
+                        .unwrap_or(false);
+                    let _ = tx.send(ok);
+                });
+                app.codex_busy = Some(rx);
+            }
+        }
         Tab::Machines => {
             app.machines.lines = machine_lines(
                 &machines::cached(c).unwrap_or_default(),

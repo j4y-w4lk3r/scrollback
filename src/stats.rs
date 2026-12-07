@@ -79,6 +79,10 @@ pub struct Stats {
     /// the newest Claude block (current if it hasn't ended yet)
     pub block: Option<Block>,
     pub codex_limits: Vec<CodexLimit>,
+    /// e.g. "2 free full resets available" (live Codex reading)
+    pub codex_note: String,
+    /// Claude's plan limits as its status line saw them (sb statusline-capture)
+    pub claude_limits: Vec<crate::limits::Reading>,
     /// (tokens, ended, tool, machine, title)
     pub top: Vec<(i64, String, String, String, String)>,
     pub cursor_chats: i64,
@@ -156,7 +160,7 @@ pub fn compute(c: &Connection) -> Result<Stats> {
         .prepare(
             "SELECT s.machine, l.name, l.used_percent, l.window_minutes, l.resets_at, l.plan, max(l.epoch)
              FROM rate_limits l JOIN sessions s ON s.id = l.session
-             GROUP BY l.name ORDER BY l.name",
+             GROUP BY l.window_minutes ORDER BY l.window_minutes",
         )?
         .query_map([], |r| {
             Ok(CodexLimit {
@@ -170,6 +174,28 @@ pub fn compute(c: &Connection) -> Result<Stats> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // a live reading (codex app-server) is a whole snapshot: when it is newer, it replaces the
+    // readings from the chat files (a window it doesn't list no longer applies)
+    let live = crate::limits::newest(c, "codex")?;
+    let chat_seen = codex_limits.iter().map(|l| l.seen).max().unwrap_or(0);
+    let (codex_limits, codex_note) = match live.iter().map(|r| r.seen).max() {
+        Some(t) if t >= chat_seen => (
+            live.iter()
+                .map(|r| CodexLimit {
+                    machine: r.machine.clone(),
+                    name: String::new(),
+                    used_percent: r.used_percent,
+                    window_minutes: r.window_minutes,
+                    resets_at: r.resets_at,
+                    plan: r.plan.clone(),
+                    seen: r.seen,
+                })
+                .collect(),
+            live.first().map(|r| r.note.clone()).unwrap_or_default(),
+        ),
+        _ => (codex_limits, String::new()),
+    };
+    let claude_limits = crate::limits::newest(c, "claude")?;
     let top = c
         .prepare(
             "SELECT tokens, ended, tool, machine, coalesce(nullif(trim(custom_title),''), nullif(trim(ai_title),''), title)
@@ -195,6 +221,8 @@ pub fn compute(c: &Connection) -> Result<Stats> {
         totals,
         block: last_block(&calls),
         codex_limits,
+        codex_note,
+        claude_limits,
         top,
         cursor_chats,
         now,
@@ -258,6 +286,51 @@ fn tool_color(t: &str) -> Color {
 }
 
 /// The Stats tab (also printed by `sb stats`, without colors).
+/// One limit window: tool, window, bar, reset, plan, when and where it was read.
+#[allow(clippy::too_many_arguments)]
+fn limit_line(
+    tool: &str,
+    minutes: i64,
+    pct: f64,
+    resets_at: i64,
+    plan: &str,
+    seen: i64,
+    machine: &str,
+    now: i64,
+) -> Line<'static> {
+    let (pct, reset) = if resets_at > now {
+        (pct, format!("resets {}", local(resets_at)))
+    } else {
+        (0.0, "has reset since (0% now)".into())
+    };
+    let plan = if plan.is_empty() {
+        String::new()
+    } else {
+        format!(" · plan {plan}")
+    };
+    Line::from(vec![
+        Span::styled(format!("  {tool:<8}"), Style::new().fg(tool_color(tool))),
+        Span::raw(format!("{:<8} ", window_name(minutes))),
+        bar(pct, 20),
+        Span::raw(format!(
+            "  {reset}{plan} · read {} on {machine}",
+            local(seen)
+        )),
+    ])
+}
+
+/// Only the "How close to the limits" part (sb limits).
+pub fn limit_lines(s: &Stats) -> Vec<Line<'static>> {
+    let all = lines(s);
+    let end = all
+        .iter()
+        .skip(1)
+        .position(|l| plain(l).trim().is_empty())
+        .map(|i| i + 1)
+        .unwrap_or(all.len());
+    all.into_iter().take(end).collect()
+}
+
 pub fn lines(s: &Stats) -> Vec<Line<'static>> {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let mut out: Vec<Line<'static>> = Vec::new();
@@ -300,10 +373,24 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
             Span::raw("no token data yet"),
         ])),
     }
-    out.push(Line::from(Span::styled(
-        "          % of your limit: estimate unavailable (Claude Code's chat files have token counts, but no limit numbers; /usage in Claude Code shows them)",
-        dim,
-    )));
+    if s.claude_limits.is_empty() {
+        out.push(Line::from(Span::styled(
+            "          % of your limit: none read yet (set `scrollback statusline-capture` as Claude Code's status line; see sb help)",
+            dim,
+        )));
+    }
+    for l in &s.claude_limits {
+        out.push(limit_line(
+            "claude",
+            l.window_minutes,
+            l.used_percent,
+            l.resets_at,
+            "",
+            l.seen,
+            &l.machine,
+            s.now,
+        ));
+    }
     // Codex: real readings
     if s.codex_limits.is_empty() {
         out.push(Line::from(vec![
@@ -312,22 +399,22 @@ pub fn lines(s: &Stats) -> Vec<Line<'static>> {
         ]));
     }
     for l in &s.codex_limits {
-        let reset = if l.resets_at > s.now {
-            format!("resets {}", local(l.resets_at))
-        } else {
-            "has reset since (0% now)".into()
-        };
-        out.push(Line::from(vec![
-            Span::styled("  codex   ", Style::new().fg(tool_color("codex"))),
-            Span::raw(format!("{:<8} ", window_name(l.window_minutes))),
-            bar(l.used_percent, 20),
-            Span::raw(format!(
-                "  {reset} · plan {} · read {} on {}",
-                if l.plan.is_empty() { "?" } else { &l.plan },
-                local(l.seen),
-                l.machine
-            )),
-        ]));
+        out.push(limit_line(
+            "codex",
+            l.window_minutes,
+            l.used_percent,
+            l.resets_at,
+            &l.plan,
+            l.seen,
+            &l.machine,
+            s.now,
+        ));
+    }
+    if !s.codex_note.is_empty() {
+        out.push(Line::from(Span::styled(
+            format!("          {}", s.codex_note),
+            dim,
+        )));
     }
     out.push(Line::from(vec![
         Span::styled("  cursor  ", Style::new().fg(tool_color("cursor"))),

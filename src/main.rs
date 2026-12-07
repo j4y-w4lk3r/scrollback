@@ -10,6 +10,7 @@ mod export;
 mod folders;
 mod help;
 mod known_ips;
+mod limits;
 mod machines;
 mod out;
 mod parse;
@@ -199,8 +200,19 @@ enum Cmd {
         #[arg(short, long, default_value_t = 4)]
         jobs: usize,
     },
-    /// Token usage and limits from the chat files
+    /// Token usage and plan limits (asks codex for a live reading first)
     Stats,
+    /// Plan limits only: Claude (from its status line) and Codex (live from `codex app-server`)
+    Limits {
+        /// Don't ask codex for a live reading, show what the index has
+        #[arg(long)]
+        no_refresh: bool,
+    },
+    /// Claude Code's status line: keeps only its usage numbers (5-hour, weekly) for sb's Stats and
+    /// prints "model · 5h 23% · week 41%". Set in ~/.claude/settings.json:
+    /// "statusLine": {"type": "command", "command": "~/.local/bin/scrollback statusline-capture"}
+    #[command(name = "statusline-capture")]
+    StatuslineCapture,
     /// Is each machine online, and are claude / codex / cursor-agent installed and logged in there?
     Machines {
         /// Print the last check instead of checking again
@@ -793,6 +805,10 @@ fn main() -> Result<()> {
         eprintln!("{msg}");
     }));
     let cli = Cli::parse();
+    // the status line runs often and must be quick: no index needed
+    if matches!(cli.cmd, Some(Cmd::StatuslineCapture)) {
+        return limits::statusline_capture();
+    }
     let dbp = cli.db.unwrap_or_else(db::default_db);
     let mut c = db::open(&dbp)?;
     match cli.cmd.unwrap_or(Cmd::Tui) {
@@ -1287,7 +1303,21 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
+        Cmd::StatuslineCapture => unreachable!("handled before the index is opened"),
+        Cmd::Limits { no_refresh } => {
+            if !no_refresh && let Err(e) = limits::refresh_codex(&c) {
+                eprintln!("codex: no live reading ({e:#})");
+            }
+            let w = crossterm::terminal::size()
+                .map(|(w, _)| w as usize)
+                .unwrap_or(100);
+            for l in stats::limit_lines(&stats::compute(&c)?) {
+                println!("{}", stats::plain(&l).chars().take(w).collect::<String>());
+            }
+        }
         Cmd::Stats => {
+            // a live Codex reading first (0.5 s; quietly skipped where codex isn't logged in)
+            let _ = limits::refresh_codex(&c);
             // section lines run to the edge of the terminal, not past it
             let w = crossterm::terminal::size()
                 .map(|(w, _)| w as usize)
