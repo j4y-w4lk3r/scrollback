@@ -5,7 +5,8 @@
 //! things in chats only look like PII: Go module versions (x@v0.1.2), version paths (lib/1.2.3.4),
 //! hex dumps and coordinates.
 use regex::bytes::Regex;
-use std::net::Ipv4Addr;
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -19,6 +20,8 @@ static PHONE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static IPV4: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?-u)(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
+static IPV6: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?-u)[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{0,4}){2,7}").unwrap());
 static IBAN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u)\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b").unwrap()
 });
@@ -101,7 +104,7 @@ fn keep_domain(dom: &str) -> bool {
         || d.split('.').any(|l| l.starts_with(|c: char| c.is_ascii_digit()) || l.starts_with('v') && l[1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
-fn ip_is_public(a: Ipv4Addr) -> bool {
+pub fn ip_is_public_v4(a: Ipv4Addr) -> bool {
     let o = a.octets();
     !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_broadcast() || a.is_multicast() || a.is_unspecified()
         || o[0] == 0 || o[0] >= 240
@@ -162,8 +165,26 @@ fn after(t: &[u8], i: usize) -> u8 {
     *t.get(i).unwrap_or(&b' ')
 }
 
+/// Your own public addresses (crate::known_ips), always masked. Empty in tests.
+fn known() -> &'static HashSet<IpAddr> {
+    #[cfg(test)]
+    {
+        static NONE: LazyLock<HashSet<IpAddr>> = LazyLock::new(HashSet::new);
+        &NONE
+    }
+    #[cfg(not(test))]
+    {
+        &crate::known_ips::KNOWN
+    }
+}
+
 /// Byte ranges of personal data in `t`, sorted, without overlaps.
 pub fn spans(t: &[u8]) -> Vec<(&'static str, Range<usize>)> {
+    spans_with(t, known())
+}
+
+/// `spans` with a given set of known addresses.
+pub fn spans_with(t: &[u8], known: &HashSet<IpAddr>) -> Vec<(&'static str, Range<usize>)> {
     let mut out: Vec<(&'static str, Range<usize>)> = Vec::new();
     // emails: start from each '@', walk left over the local part, match the domain to the right
     let local = |b: u8| b.is_ascii_alphanumeric() || b"._%+-".contains(&b);
@@ -223,6 +244,18 @@ pub fn spans(t: &[u8]) -> Vec<(&'static str, Range<usize>)> {
     }
     for m in IPV4.find_iter(t) {
         let (b, a) = (before(t, m.start()), after(t, m.end()));
+        // your own addresses: always, whatever the context
+        if !known.is_empty() && !b.is_ascii_digit() && !a.is_ascii_digit() {
+            if let Ok(ip) = std::str::from_utf8(m.as_bytes())
+                .unwrap_or("")
+                .parse::<Ipv4Addr>()
+            {
+                if known.contains(&IpAddr::V4(ip)) {
+                    out.push(("ip", m.range()));
+                    continue;
+                }
+            }
+        }
         // lib/1.2.3.4, Chrome/120.0.1.2, v1.2.3.4, 1.2.3.4.5 are versions, not addresses
         if b == b'/'
             || b == b'.'
@@ -255,8 +288,25 @@ pub fn spans(t: &[u8]) -> Vec<(&'static str, Range<usize>)> {
         if ip.octets()[3] == 0 {
             continue;
         }
-        if ip_is_public(ip) {
+        if ip_is_public_v4(ip) {
             out.push(("ip", m.range()));
+        }
+    }
+    // IPv6: only your own known addresses (the general rule is IPv4 only)
+    if known.iter().any(|a| a.is_ipv6()) {
+        for m in IPV6.find_iter(t) {
+            let (b, a) = (before(t, m.start()), after(t, m.end()));
+            if b.is_ascii_hexdigit() || b == b':' || a.is_ascii_hexdigit() {
+                continue;
+            }
+            if let Ok(ip) = std::str::from_utf8(m.as_bytes())
+                .unwrap_or("")
+                .parse::<Ipv6Addr>()
+            {
+                if known.contains(&IpAddr::V6(ip)) {
+                    out.push(("ip", m.range()));
+                }
+            }
         }
     }
     for m in IBAN.find_iter(t) {
@@ -397,6 +447,26 @@ mod tests {
         }
         assert_eq!(kinds(r#"{"t":"call\n+48 601 234 567"}"#), vec!["phone"]);
         assert_eq!(kinds(r#"{"t":"host\n81.2.69.160"}"#), vec!["ip"]);
+    }
+
+    #[test]
+    fn known_addresses_are_masked_everywhere() {
+        let known: HashSet<IpAddr> = ["81.2.69.0", "2a02:1234::5"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let k = |t: &str| {
+            spans_with(t.as_bytes(), &known)
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>()
+        };
+        // x.x.x.0 and after '/' the general rule leaves alone; known ones are masked anyway
+        assert_eq!(k("net/81.2.69.0 here"), vec!["ip"]);
+        assert_eq!(k("home [2a02:1234::5]:41641 and 2a02:1234::6"), vec!["ip"]);
+        assert_eq!(k("281.2.69.0 and 2a02:1234::55"), Vec::<&str>::new());
+        // without the list, as before
+        assert!(spans("net/81.2.69.0 here".as_bytes()).is_empty());
     }
 
     #[test]

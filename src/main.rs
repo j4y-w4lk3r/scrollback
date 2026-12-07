@@ -9,6 +9,7 @@ mod doctor;
 mod export;
 mod folders;
 mod help;
+mod known_ips;
 mod machines;
 mod out;
 mod parse;
