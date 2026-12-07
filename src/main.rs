@@ -283,6 +283,9 @@ enum Cmd {
         /// the value as [email] etc.), to check what would be masked; changes nothing
         #[arg(long)]
         explain: bool,
+        /// With --pii: only this folder (repeatable), instead of all chat folders
+        #[arg(long = "path", value_name = "DIR")]
+        paths: Vec<std::path::PathBuf>,
         /// Every chat that still holds a secret (the red ! in the list): count all, ask once
         #[arg(long, conflicts_with_all = ["chat", "porcelain"])]
         all: bool,
@@ -1025,9 +1028,23 @@ fn main() -> Result<()> {
             porcelain,
             min_age,
             yes,
+            paths,
             ..
         } => {
             let age = std::time::Duration::from_secs(min_age * 60);
+            if !paths.is_empty() && !porcelain {
+                // one folder on this machine: count, then mask (with --yes) and say how many
+                let st = scrub::local_pii(dry_run || !yes, age, &paths)?;
+                let r = vec![scrub::Report {
+                    machine: crate::resume::this_machine(),
+                    state: st,
+                }];
+                scrub::print_table(&r, dry_run || !yes, files);
+                if !dry_run && !yes {
+                    println!("\n(add --yes to mask)");
+                }
+                return Ok(());
+            }
             if porcelain {
                 if !dry_run && !yes {
                     bail!("--pii --porcelain needs --dry-run or --yes");
@@ -1035,7 +1052,7 @@ fn main() -> Result<()> {
                 print!(
                     "{}",
                     scrub::porcelain(
-                        &scrub::local_pii(dry_run, age)
+                        &scrub::local_pii(dry_run, age, &paths)
                             .unwrap_or_else(|e| scrub::State::Failed(format!("{e:#}")))
                     )
                 );

@@ -212,11 +212,17 @@ pub fn collect(
 
 /// `sb scrub --pii` on this machine: every chat file under the roots, on all cores. Files changed
 /// in the last `min_age` are left alone (a chat may still be writing to them).
-pub fn local_pii(dry: bool, min_age: std::time::Duration) -> Result<State> {
+pub fn local_pii(dry: bool, min_age: std::time::Duration, only: &[PathBuf]) -> Result<State> {
     let now = std::time::SystemTime::now();
     let mut files: Vec<PathBuf> = Vec::new();
     let mut young = 0usize;
-    for root in roots() {
+    // --path: only these folders (e.g. chat-sync's snapshot of Cursor's databases)
+    let base = if only.is_empty() {
+        roots()
+    } else {
+        only.iter().filter(|p| p.is_dir()).cloned().collect()
+    };
+    for root in base {
         for e in walkdir::WalkDir::new(&root)
             .follow_links(false)
             .into_iter()
@@ -374,7 +380,7 @@ pub fn collect_pii(
     let here = crate::resume::this_machine();
     let mut out = vec![Report {
         machine: here.clone(),
-        state: local_pii(dry, min_age).unwrap_or_else(|e| State::Failed(format!("{e:#}"))),
+        state: local_pii(dry, min_age, &[]).unwrap_or_else(|e| State::Failed(format!("{e:#}"))),
     }];
     if !everywhere {
         return Ok(out);
