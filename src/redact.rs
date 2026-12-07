@@ -22,6 +22,8 @@ static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("npm-token", r"\bnpm_[0-9A-Za-z]{36}\b"),
         ("google-oauth-secret", r"\bGOCSPX-[0-9A-Za-z_\-]{24,40}"),
         ("sentry-token", r"\bsntry[su]_[0-9A-Za-z+/=_\-]{40,}"),
+        // Google OAuth refresh tokens (gcloud application-default credentials)
+        ("google-refresh-token", r"\b1//0[0-9A-Za-z_\-]{40,}"),
         ("slack-token", r"\bxox[abpors]-[0-9A-Za-z\-]{10,}"),
         ("jwt", r"\beyJ[0-9A-Za-z_\-]{10,}\.eyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}"),
         ("bearer", r"(?i)\b(?:authorization:\s*bearer|bearer)\s+[0-9A-Za-z_\-\.=]{20,}"),
@@ -55,6 +57,7 @@ const ALARM_RULES: &[&str] = &[
     "npm-token",
     "google-oauth-secret",
     "sentry-token",
+    "google-refresh-token",
 ];
 
 /// A high-confidence secret found in a text: the rule, a short fingerprint (12 hex of SHA-256, to

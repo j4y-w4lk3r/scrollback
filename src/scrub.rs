@@ -643,6 +643,15 @@ fn scrub_sqlite(path: &Path, dry: bool, pii: bool) -> Result<Scrubbed> {
         }
         tx.commit()?;
     }
+    // a secret still in the file but in no live row sits in a deleted row (free page): VACUUM
+    // rewrites the file without them. Only when there are free pages, so it does not repeat.
+    let free: i64 = c.query_row("PRAGMA freelist_count", [], |r| r.get(0))?;
+    if free > 0 && !redact::secret_spans_bytes(&std::fs::read(path)?).is_empty() {
+        hits.push(("deleted-rows", 1));
+        if !dry {
+            c.execute_batch("VACUUM")?;
+        }
+    }
     Ok(Scrubbed {
         path: path.into(),
         hits,
@@ -786,6 +795,42 @@ mod tests {
             "old value left in the file"
         );
         drop(c);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deleted_rows_with_a_secret_are_vacuumed() {
+        let dir = std::env::temp_dir().join(format!("sb-scrub-vac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("state.vscdb");
+        let key = format!("sk-or-v1-{}", "0f".repeat(32));
+        {
+            let c = rusqlite::Connection::open(&f).unwrap();
+            c.execute_batch("CREATE TABLE kv (k TEXT, v TEXT);")
+                .unwrap();
+            for i in 0..50 {
+                c.execute(
+                    "INSERT INTO kv VALUES (?1, ?2)",
+                    rusqlite::params![i, format!("{} {key} {}", "a".repeat(3000), i)],
+                )
+                .unwrap();
+            }
+            c.execute("DELETE FROM kv", []).unwrap();
+        }
+        let raw = std::fs::read(&f).unwrap();
+        assert!(
+            raw.windows(key.len()).any(|w| w == key.as_bytes()),
+            "test needs the deleted value in the file"
+        );
+        let dry = scrub_file(&f, true, true).unwrap();
+        assert_eq!(dry.hits, vec![("deleted-rows", 1)]);
+        scrub_file(&f, false, true).unwrap();
+        let raw = std::fs::read(&f).unwrap();
+        assert!(!raw.windows(key.len()).any(|w| w == key.as_bytes()));
+        assert!(
+            scrub_file(&f, true, true).unwrap().hits.is_empty(),
+            "runs once only"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
