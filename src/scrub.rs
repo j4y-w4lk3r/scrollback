@@ -68,6 +68,19 @@ pub fn files_of(uid: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+/// In ~/.cursor only the chat folders (chats, projects) are chat files; the rest is Cursor's own
+/// config and extensions (mcp.json may hold a key in use), which the whole-machine run leaves alone.
+fn chat_part(p: &Path) -> bool {
+    let cur = dirs::home_dir().unwrap_or_default().join(".cursor");
+    match p.strip_prefix(&cur) {
+        Ok(rest) => match rest.components().next() {
+            None => true,
+            Some(c) => matches!(c.as_os_str().to_str(), Some("chats" | "projects")),
+        },
+        Err(_) => true,
+    }
+}
+
 /// What scrub found (or masked) on one machine.
 pub enum State {
     /// files checked, files with secrets: (path, count), secrets by rule
@@ -226,6 +239,7 @@ pub fn local_pii(dry: bool, min_age: std::time::Duration, only: &[PathBuf]) -> R
         for e in walkdir::WalkDir::new(&root)
             .follow_links(false)
             .into_iter()
+            .filter_entry(|e| chat_part(e.path()))
             .filter_map(|e| e.ok())
         {
             if !e.file_type().is_file() {
@@ -320,6 +334,7 @@ pub fn explain_pii(
             walkdir::WalkDir::new(r)
                 .follow_links(false)
                 .into_iter()
+                .filter_entry(|e| chat_part(e.path()))
                 .filter_map(|e| e.ok())
         })
         .filter(|e| e.file_type().is_file())
@@ -520,32 +535,141 @@ pub fn all_ok(reports: &[Report]) -> bool {
         .all(|r| matches!(r.state, State::Done { .. }))
 }
 
-/// Mask the secrets in one file (or only count them with `dry`).
-pub fn scrub_file(path: &Path, dry: bool, pii: bool) -> Result<Scrubbed> {
-    let bytes = std::fs::read(path)?;
-    // secrets: only when the text is valid UTF-8, so the offsets are right
-    let mut spans = match std::str::from_utf8(&bytes) {
-        Ok(text) if !pii => redact::secret_spans(text),
-        Ok(_) => Vec::new(),
-        Err(_) if !pii => {
-            return Ok(Scrubbed {
-                path: path.into(),
-                hits: Vec::new(),
-            });
-        }
-        Err(_) => Vec::new(),
-    };
-    // personal data works on bytes (also binary files such as Cursor's store.db)
+/// The ranges to mask in `bytes`: with `pii` secrets and personal data (on bytes), else only
+/// secrets and only in valid UTF-8.
+fn mask_spans(bytes: &[u8], pii: bool) -> Vec<(&'static str, std::ops::Range<usize>)> {
     if pii {
-        spans = crate::pii::spans(&bytes);
+        // 07/12/2026: secrets first, then personal data that does not overlap them
+        let mut s = redact::secret_spans_bytes(bytes);
+        for (rule, r) in crate::pii::spans(bytes) {
+            if !s.iter().any(|(_, x)| x.start < r.end && r.start < x.end) {
+                s.push((rule, r));
+            }
+        }
+        s.sort_by_key(|(_, r)| r.start);
+        s
+    } else {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => redact::secret_spans(text),
+            Err(_) => Vec::new(),
+        }
     }
-    let mut hits: Vec<(&'static str, usize)> = Vec::new();
-    for (rule, _) in &spans {
+}
+
+fn add_hits(
+    hits: &mut Vec<(&'static str, usize)>,
+    spans: &[(&'static str, std::ops::Range<usize>)],
+) {
+    for (rule, _) in spans {
         match hits.iter_mut().find(|(r, _)| r == rule) {
             Some((_, n)) => *n += 1,
             None => hits.push((rule, 1)),
         }
     }
+}
+
+/// A SQLite database is never written byte by byte: '*' over a page pointer breaks the file
+/// (07/12/2026, sb 0.7.3). Each text/blob value is read, masked and written back with SQL, with
+/// secure_delete on so the old value does not stay in a free page.
+fn scrub_sqlite(path: &Path, dry: bool, pii: bool) -> Result<Scrubbed> {
+    use rusqlite::{Connection, OpenFlags, types::Value, types::ValueRef};
+    let flags = if dry {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let c = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    if !dry {
+        c.pragma_update(None, "secure_delete", "ON")?;
+    }
+    let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+    let tables: Vec<String> = c
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+             AND sql NOT LIKE 'CREATE VIRTUAL%' AND sql NOT LIKE '%WITHOUT ROWID%'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut hits: Vec<(&'static str, usize)> = Vec::new();
+    let mut updates: Vec<(String, String, i64, Value)> = Vec::new();
+    for t in &tables {
+        let cols: Vec<String> = c
+            .prepare("SELECT name FROM pragma_table_info(?1)")?
+            .query_map([t], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for col in &cols {
+            let mut sel = c.prepare(&format!(
+                "SELECT rowid, {qc} FROM {qt} WHERE typeof({qc}) IN ('text', 'blob')",
+                qc = q(col),
+                qt = q(t)
+            ))?;
+            let mut rows = sel.query([])?;
+            while let Some(r) = rows.next()? {
+                let id: i64 = r.get(0)?;
+                let (b, text) = match r.get_ref(1)? {
+                    ValueRef::Text(b) => (b, true),
+                    ValueRef::Blob(b) => (b, false),
+                    _ => continue,
+                };
+                let spans = mask_spans(b, pii);
+                if spans.is_empty() {
+                    continue;
+                }
+                let mut v = b.to_vec();
+                for (_, r) in &spans {
+                    v[r.clone()].fill(b'*');
+                }
+                let v = if text {
+                    match String::from_utf8(v) {
+                        Ok(s) => Value::Text(s),
+                        Err(_) => continue, // a mask that splits a character: leave the value
+                    }
+                } else {
+                    Value::Blob(v)
+                };
+                add_hits(&mut hits, &spans);
+                updates.push((t.clone(), col.clone(), id, v));
+            }
+        }
+    }
+    if !dry && !updates.is_empty() {
+        let tx = c.unchecked_transaction()?;
+        for (t, col, id, v) in updates {
+            tx.execute(
+                &format!("UPDATE {} SET {} = ?1 WHERE rowid = ?2", q(&t), q(&col)),
+                rusqlite::params![v, id],
+            )?;
+        }
+        tx.commit()?;
+    }
+    Ok(Scrubbed {
+        path: path.into(),
+        hits,
+    })
+}
+
+/// Mask the secrets in one file (or only count them with `dry`). With `pii` (the whole-machine
+/// run) also personal data, and both on bytes, so binary files count too. SQLite databases go
+/// through SQL (`scrub_sqlite`); their -wal/-shm/-journal files are never written.
+pub fn scrub_file(path: &Path, dry: bool, pii: bool) -> Result<Scrubbed> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if ["-wal", "-shm", "-journal"]
+        .iter()
+        .any(|x| name.ends_with(x))
+    {
+        return Ok(Scrubbed {
+            path: path.into(),
+            hits: Vec::new(),
+        });
+    }
+    let bytes = std::fs::read(path)?;
+    if bytes.starts_with(b"SQLite format 3\0") {
+        return scrub_sqlite(path, dry, pii);
+    }
+    let spans = mask_spans(&bytes, pii);
+    let mut hits: Vec<(&'static str, usize)> = Vec::new();
+    add_hits(&mut hits, &spans);
     if !dry && !spans.is_empty() {
         let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
         for (_, r) in &spans {
@@ -612,6 +736,56 @@ mod tests {
             std::fs::read_to_string(dir.join("proj").join("other.jsonl")).unwrap(),
             line
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sqlite_is_masked_with_sql_and_stays_valid() {
+        let dir = std::env::temp_dir().join(format!("sb-scrub-db-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("store.db");
+        let npm = format!("npm_{}", "aB3".repeat(12));
+        {
+            let c = rusqlite::Connection::open(&f).unwrap();
+            c.execute_batch("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB); CREATE TABLE kv (k TEXT, v TEXT);")
+                .unwrap();
+            // big values, so they spill into overflow pages (where 0.7.3 broke the pointers)
+            let big = format!(
+                "{} {npm} write to a.b@example.org {}",
+                "x".repeat(9000),
+                "y".repeat(9000)
+            );
+            for i in 0..20 {
+                c.execute(
+                    "INSERT INTO blobs VALUES (?1, ?2)",
+                    rusqlite::params![i.to_string(), big.as_bytes()],
+                )
+                .unwrap();
+                c.execute(
+                    "INSERT INTO kv VALUES (?1, ?2)",
+                    rusqlite::params![i.to_string(), big],
+                )
+                .unwrap();
+            }
+        }
+        let dry = scrub_file(&f, true, true).unwrap();
+        assert!(dry.hits.contains(&("npm-token", 40)), "{:?}", dry.hits);
+        scrub_file(&f, false, true).unwrap();
+        let c = rusqlite::Connection::open(&f).unwrap();
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        let v: String = c
+            .query_row("SELECT v FROM kv LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert!(!v.contains(&npm) && v.len() > 18000);
+        let raw = std::fs::read(&f).unwrap();
+        assert!(
+            !raw.windows(npm.len()).any(|w| w == npm.as_bytes()),
+            "old value left in the file"
+        );
+        drop(c);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

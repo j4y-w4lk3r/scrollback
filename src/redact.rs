@@ -4,7 +4,8 @@ use std::sync::LazyLock;
 
 static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
     [
-        ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+        // bounded, so a match in a binary file (Cursor's databases) stays inside one key
+        ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,8000}?-----END [A-Z ]*PRIVATE KEY-----"),
         ("age-secret-key", r"AGE-SECRET-KEY-1[0-9A-Z]{58}"),
         ("age-plugin-identity", r"AGE-PLUGIN-[A-Z0-9][A-Z0-9-]*-1[0-9A-Z]{20,}"),
         // OpenBao / Vault service, batch and recovery tokens (not the bare "s." form: too common in code)
@@ -17,6 +18,10 @@ static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("openai-key", r"\bsk-(?:proj-|svcacct-|admin-)?[0-9A-Za-z_\-]{32,}"),
         ("cursor-key", r"\bkey_[0-9a-f]{64}\b"),
         ("aws-access-key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+        // 07/12/2026: formats the chat secret scan found that sb did not know
+        ("npm-token", r"\bnpm_[0-9A-Za-z]{36}\b"),
+        ("google-oauth-secret", r"\bGOCSPX-[0-9A-Za-z_\-]{24,40}"),
+        ("sentry-token", r"\bsntry[su]_[0-9A-Za-z+/=_\-]{40,}"),
         ("slack-token", r"\bxox[abpors]-[0-9A-Za-z\-]{10,}"),
         ("jwt", r"\beyJ[0-9A-Za-z_\-]{10,}\.eyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}"),
         ("bearer", r"(?i)\b(?:authorization:\s*bearer|bearer)\s+[0-9A-Za-z_\-\.=]{20,}"),
@@ -47,6 +52,9 @@ const ALARM_RULES: &[&str] = &[
     "openai-key",
     "cursor-key",
     "aws-access-key",
+    "npm-token",
+    "google-oauth-secret",
+    "sentry-token",
 ];
 
 /// A high-confidence secret found in a text: the rule, a short fingerprint (12 hex of SHA-256, to
@@ -101,6 +109,37 @@ pub fn secret_spans(text: &str) -> Vec<(&'static str, std::ops::Range<usize>)> {
     let mut out: Vec<(&'static str, std::ops::Range<usize>)> = Vec::new();
     for (name, re) in RULES.iter().filter(|(n, _)| ALARM_RULES.contains(n)) {
         for m in re.find_iter(text) {
+            if !out
+                .iter()
+                .any(|(_, r)| r.start < m.end() && m.start() < r.end)
+            {
+                out.push((name, m.range()));
+            }
+        }
+    }
+    out.sort_by_key(|(_, r)| r.start);
+    out
+}
+
+/// The high-confidence rules again, for bytes (binary files such as Cursor's SQLite databases).
+static BYTE_RULES: LazyLock<Vec<(&'static str, regex::bytes::Regex)>> = LazyLock::new(|| {
+    RULES
+        .iter()
+        .filter(|(n, _)| ALARM_RULES.contains(n))
+        .map(|(n, r)| {
+            (
+                *n,
+                regex::bytes::Regex::new(r.as_str()).expect("byte regex"),
+            )
+        })
+        .collect()
+});
+
+/// `secret_spans` on raw bytes: works on any file, UTF-8 or not.
+pub fn secret_spans_bytes(b: &[u8]) -> Vec<(&'static str, std::ops::Range<usize>)> {
+    let mut out: Vec<(&'static str, std::ops::Range<usize>)> = Vec::new();
+    for (name, re) in BYTE_RULES.iter() {
+        for m in re.find_iter(b) {
             if !out
                 .iter()
                 .any(|(_, r)| r.start < m.end() && m.start() < r.end)
@@ -204,6 +243,31 @@ mod tests {
         ] {
             assert!(ALARM_RULES.contains(&strong));
         }
+    }
+
+    #[test]
+    fn masks_the_new_formats_also_in_bytes() {
+        let npm = format!("npm_{}", "aB3".repeat(12));
+        let goc = format!("GOCSPX-{}", "x_Y-".repeat(7));
+        let sen = format!("sntrys_{}", "eyJp".repeat(12));
+        for (v, rule) in [
+            (&npm, "npm-token"),
+            (&goc, "google-oauth-secret"),
+            (&sen, "sentry-token"),
+        ] {
+            let (t, n) = redact(&format!("use {v} now"));
+            assert!(
+                n >= 1 && t.contains(&format!("[redacted:{rule}]")),
+                "{rule}: {t}"
+            );
+            assert_eq!(alarming(v)[0].rule, rule);
+        }
+        // a binary file: the key between non-UTF-8 bytes is found, the bytes around it are not
+        let mut b = vec![0xffu8, 0x00, 0x13];
+        b.extend_from_slice(npm.as_bytes());
+        b.extend_from_slice(&[0x00, 0xfe]);
+        let s = super::secret_spans_bytes(&b);
+        assert_eq!(s, vec![("npm-token", 3..3 + npm.len())]);
     }
 
     #[test]

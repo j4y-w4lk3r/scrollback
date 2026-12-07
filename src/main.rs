@@ -282,8 +282,8 @@ enum Cmd {
         /// The chat number from the list, or its id
         #[arg(required_unless_present_any = ["all", "pii"])]
         chat: Option<String>,
-        /// Personal data instead of secrets (emails, phone numbers, public IPs, IBANs), in every
-        /// chat file of the machine; files changed in the last --min-age minutes are left alone
+        /// Personal data (emails, phone numbers, public IPs, IBANs) and secrets, in every chat file
+        /// of the machine, also Cursor's databases; files changed in the last --min-age minutes are left alone
         #[arg(long, conflicts_with_all = ["chat", "all"])]
         pii: bool,
         /// With --pii: leave files changed in the last N minutes alone
@@ -1085,7 +1085,7 @@ fn main() -> Result<()> {
                 println!(
                     "\n{}",
                     if total == 0 {
-                        "no personal data found"
+                        "no personal data or secrets found"
                     } else {
                         "(dry run: nothing changed)"
                     }
