@@ -1014,9 +1014,12 @@ fn main() -> Result<()> {
             pii: true,
             explain: true,
             min_age,
+            paths,
             ..
         } => {
-            for (ctx, n) in scrub::explain_pii(std::time::Duration::from_secs(min_age * 60), 25) {
+            for (ctx, n) in
+                scrub::explain_pii(std::time::Duration::from_secs(min_age * 60), 25, &paths)
+            {
                 println!("{n:>7}  {ctx}");
             }
         }

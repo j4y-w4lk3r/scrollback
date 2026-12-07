@@ -303,9 +303,18 @@ pub fn local_pii(dry: bool, min_age: std::time::Duration, only: &[PathBuf]) -> R
 
 /// `sb scrub --pii --explain`: the most common masked contexts of each rule on this machine
 /// (digits as '#', the value as [rule]), to check what would be masked. Never the values.
-pub fn explain_pii(min_age: std::time::Duration, top: usize) -> Vec<(String, usize)> {
+pub fn explain_pii(
+    min_age: std::time::Duration,
+    top: usize,
+    only: &[PathBuf],
+) -> Vec<(String, usize)> {
     let now = std::time::SystemTime::now();
-    let files: Vec<PathBuf> = roots()
+    let base = if only.is_empty() {
+        roots()
+    } else {
+        only.to_vec()
+    };
+    let files: Vec<PathBuf> = base
         .into_iter()
         .flat_map(|r| {
             walkdir::WalkDir::new(r)
