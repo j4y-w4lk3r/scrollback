@@ -30,6 +30,16 @@ static RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         ("url-password", r"\b[a-z][a-z0-9+\-.]*://[^\s:/@]+:[^\s@/]{3,}@"),
         ("wifi-psk", r#"(?i)\b(?:psk|wpa[_-]?passphrase|wifi[_-]?pass(?:word)?|WIFI_PASSWORD)\b\s*[:=]\s*"?[^\s"]{8,}"#),
         ("c-password", r#"const char\* *PASS\w* *= *"[^"]{6,}""#),
+        // 17/12/2026: a Wi-Fi password typed into nmcli, and a value after --password (not $VAR, not -stdin).
+        // In chat files quotes are \" and newlines \n: the span stays inside one command.
+        (
+            "nmcli-password",
+            r#"nmcli\b(?:[^\\\n]|\\"){0,200}?\b(?:password|wifi-sec\.psk|802-11-wireless-security\.psk)\s+\\?["']?[^\s"'\\$<]{8,}"#,
+        ),
+        (
+            "cli-password-flag",
+            r#"--password\s+\\?["']?[^\s"'\\$<\-][^\s"'\\]{7,}"#,
+        ),
         (
             "assignment",
             r#"(?i)\b(?:password|passwd|secret|api[_-]?key|token|access[_-]?key)\b\s*[:=]\s*["']?[^\s"'<>]{8,}"#,
@@ -58,6 +68,8 @@ const ALARM_RULES: &[&str] = &[
     "google-oauth-secret",
     "sentry-token",
     "google-refresh-token",
+    "nmcli-password",
+    "cli-password-flag",
 ];
 
 /// A high-confidence secret found in a text: the rule, a short fingerprint (12 hex of SHA-256, to
@@ -224,6 +236,21 @@ mod tests {
             ),
             (format!("psk: {}", "x7Y".repeat(4)), "wifi-psk"),
             (
+                format!(
+                    "nmcli device wifi connect \"Home Net\" password \"{}\"",
+                    "Tq8z".repeat(3)
+                ),
+                "nmcli-password",
+            ),
+            (
+                format!("nmcli con modify home wifi-sec.psk {}", "Rr4p".repeat(3)),
+                "nmcli-password",
+            ),
+            (
+                format!("tool login --password {}", "Mn3k".repeat(3)),
+                "cli-password-flag",
+            ),
+            (
                 format!("const char* PASSWORD = \"{}\";", "Qq1!".repeat(2)),
                 "c-password",
             ),
@@ -278,6 +305,31 @@ mod tests {
         let (t, n) = redact("the password prompt appeared; use keyhole get NAME");
         assert_eq!(n, 0);
         assert_eq!(t, "the password prompt appeared; use keyhole get NAME");
+    }
+
+    #[test]
+    fn nmcli_password_in_a_raw_chat_line_and_no_false_hits() {
+        let v = "Zx9w".repeat(3);
+        let line = format!(
+            r#"nmcli device wifi list\nnmcli device wifi connect \"Net\" password \"{v}\"\nnext"#
+        );
+        let spans = super::secret_spans_bytes(line.as_bytes());
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let (_, r) = &spans[0];
+        assert!(
+            line[r.clone()].starts_with("nmcli device wifi connect"),
+            "{}",
+            &line[r.clone()]
+        );
+        assert!(line[r.clone()].ends_with(&v));
+        for ok in [
+            "nmcli device wifi connect \"Net\" --ask",
+            "keyhole get x | ttcli login --email E --password-stdin",
+            "ttcli login --password \"$PW\"",
+            "the password prompt appeared",
+        ] {
+            assert!(super::secret_spans(ok).is_empty(), "false hit: {ok}");
+        }
     }
 
     #[test]
